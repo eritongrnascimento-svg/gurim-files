@@ -1,0 +1,7 @@
+# As bibliotecas vêm dos pacotes assinados do Ubuntu (librust-*-dev). Nada é baixado do crates.io.
+[source.crates-io]
+replace-with = "ubuntu"
+[source.ubuntu]
+directory = "/usr/share/cargo/registry"
+[net]
+offline = true

@@ -1,0 +1,19 @@
+Package: gurim-files
+Version: 0.1.0~beta2
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: Gurim OS <contato@gurimos.cloud>
+Depends: @SHLIBS@, bubblewrap, gvfs, gvfs-backends
+Recommends: ffmpeg, poppler-utils, librsvg2-bin, libgsf-bin, heif-thumbnailer, 7zip
+Homepage: https://github.com/eritongrnascimento-svg/gurim-files
+Description: gerenciador de arquivos do Gurim OS (beta)
+ Modo Tradicional ou modo Colunas, com abas, tela dividida, visão rápida,
+ etiquetas e as ações do Gurim no menu de contexto.
+ .
+ Cada cópia é gravada num arquivo temporário, relida do disco e comparada
+ antes de receber o nome final. Ao mover entre discos, o original só sai
+ depois disso. Se a energia cair, o programa oferece continuar.
+ .
+ É uma versão de testes e não substitui o gerenciador de arquivos do
+ sistema.

@@ -1,0 +1,13 @@
+gurim-files (0.1.0~beta2) unstable; urgency=medium
+
+  * Aparência com as mesmas opções dos outros apps do Gurim: tema do sistema,
+    fundo translúcido, cor de destaque do sistema e barra de título do KWin.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sat, 26 Dec 2026 18:30:00 -0300
+
+gurim-files (0.1.0~beta1) unstable; urgency=medium
+
+  * Primeira versão de testes, opcional: o gerenciador de arquivos do sistema
+    continua instalado e continua sendo o padrão.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sat, 26 Dec 2026 17:00:00 -0300

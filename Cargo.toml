@@ -1,0 +1,35 @@
+[package]
+name = "gurim-files"
+version = "0.1.0-beta.2"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Gerenciador de arquivos do Gurim OS"
+publish = false
+
+[lib]
+name = "gurim_files"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gurim-files"
+path = "src/main.rs"
+
+[features]
+# Só para os testes de queda: permite encerrar o processo em pontos escolhidos. Nunca entra no pacote.
+falhas = []
+
+[dependencies]
+blake3 = "1.8"
+gdk4-wayland = { version = "0.10", features = ["wayland_crate"] }
+gtk = { package = "gtk4", version = "0.10", features = ["v4_20"] }
+rustix = { version = "1.1", features = ["fs", "process", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wayland-client = "0.31"
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+
+[profile.release]
+overflow-checks = true
+lto = "thin"
+codegen-units = 1
+strip = true

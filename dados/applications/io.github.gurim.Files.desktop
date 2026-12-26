@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Gurim Files
+GenericName=Gerenciador de arquivos
+Comment=Veja, copie e organize arquivos com cópia conferida no disco
+Exec=gurim-files %U
+Icon=gurim-files
+Terminal=false
+Categories=System;FileTools;FileManager;GTK;
+Keywords=arquivos;pastas;copiar;mover;pendrive;gerenciador;files;colunas;
+MimeType=inode/directory;
+StartupWMClass=io.github.gurim.Files
+StartupNotify=true
+Actions=nova-janela;
+
+[Desktop Action nova-janela]
+Name=Nova janela
+Exec=gurim-files
