@@ -1,3 +1,37 @@
+gurim-files (0.1.0~beta4) unstable; urgency=medium
+
+  * O menu do botão direito abre inteiro na tela, sem barra de rolagem, e
+    pode ser personalizado pelas Configurações ou pelo próprio menu.
+  * Com o menu aberto, os botões da janela funcionam no primeiro clique.
+  * Fechar a janela de cópia não cancela nada: o andamento continua na
+    lateral.
+  * Ordenação guardada por pasta ou uma só para todas, com mais critérios,
+    pastas primeiro e ocultos por último.
+  * Preferências guardadas na hora, mesmo se o computador for desligado, e
+    ícone de mais programas AppImage.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sun, 27 Dec 2026 10:58:58 -0300
+
+gurim-files (0.1.0~beta3) unstable; urgency=medium
+
+  * Arrastar e soltar refeito, com linha mostrando onde a pasta entra nos
+    favoritos; painéis com largura ajustável e painel de informações que
+    pode ser escondido.
+  * Meu computador, dispositivos na rede e conexão com servidores.
+  * Menu dos discos: verificar, corrigir, otimizar, testar e formatar. O
+    disco do sistema nunca é formatado.
+  * Mini player, balão com as propriedades, prévia do conteúdo das pastas,
+    ícone de AppImage e de programas do Windows, cores e favoritos.
+  * Compartilhar, ações instaladas no sistema e inteligência artificial no
+    menu; verificação de vírus e de arquivos com defeito.
+  * Miniaturas mais rápidas.
+  * Segurança: isolamento mais fechado, recusa de itens de lixeira que
+    gravariam fora do disco deles, de ações que transformam nomes em
+    comandos e de endereços que chegam de outros programas sem confirmação.
+  * Crédito ao Colunas, de Fabricio Polito.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sun, 27 Dec 2026 02:30:00 -0300
+
 gurim-files (0.1.0~beta2) unstable; urgency=medium
 
   * Aparência com as mesmas opções dos outros apps do Gurim: tema do sistema,

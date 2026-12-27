@@ -1,6 +1,6 @@
 [package]
 name = "gurim-files"
-version = "0.1.0-beta.2"
+version = "0.1.0-beta.4"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Gerenciador de arquivos do Gurim OS"
@@ -22,7 +22,9 @@ falhas = []
 blake3 = "1.8"
 gdk4-wayland = { version = "0.10", features = ["wayland_crate"] }
 gtk = { package = "gtk4", version = "0.10", features = ["v4_20"] }
-rustix = { version = "1.1", features = ["fs", "process", "std"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+jpeg-decoder = { version = "0.3", default-features = false }
+rustix = { version = "1.1", features = ["fs", "mm", "net", "process", "std", "stdio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wayland-client = "0.31"

@@ -1,18 +1,42 @@
 //! Menus do botão direito, no desenho da skill: ícone, texto e atalho, com submenus ao lado.
 use super::acoes::{self, ETIQUETAS};
 use super::comum::*;
-use super::config::{cfg, mudar, Ordem};
+use super::config::{cfg, mudar, no_menu, ordem_de, ordenar, Ordem, Soltar};
 use super::operacoes::{self, Trabalho};
 use super::painel::Painel;
-use super::{dialogos, servicos, visao};
+use super::{dialogos, enviar, ia, marcas, servicos, verificar, visao};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
+use std::cell::Cell;
 use std::rc::Rc;
 
 pub struct Menu {
     pub pop: gtk::Popover,
     caixa: gtk::Box,
+    rolo: gtk::ScrolledWindow,
 }
+
+/// Faz o menu caber inteiro no monitor em que ele abre: aperta as linhas se faltar altura e, só se nem assim couber, rola.
+fn caber(pop: &gtk::Popover, caixa: &gtk::Box, rolo: &gtk::ScrolledWindow, onde: &gtk::Widget) {
+    let Some(d) = gdk::Display::default() else { return };
+    let m = onde.root().and_then(|r| r.surface()).and_then(|s| d.monitor_at_surface(&s)).or_else(|| d.monitors().item(0).and_downcast());
+    let alto = m.map_or(700, |m| m.geometry().height());
+    APERTOS.iter().for_each(|c| pop.remove_css_class(c));
+    // O Wayland não conta quanto as barras da tela ocupam: deixa uma folga para elas.
+    let (pede, mut linhas, mut w) = (caixa.measure(gtk::Orientation::Vertical, -1).1, 0, caixa.first_child());
+    while let Some(x) = w {
+        linhas += x.is::<gtk::Button>() as i32;
+        w = x.next_sibling();
+    }
+    // Cada aperto tira pelo menos 6 e 10 pontos de cada linha, como está no estilo.
+    for (c, tira) in APERTOS.iter().zip([0, 6]) {
+        if pede - tira * linhas > alto - 100 {
+            pop.add_css_class(c);
+        }
+    }
+    rolo.set_max_content_height(alto.max(200));
+}
+const APERTOS: [&str; 2] = ["justo", "justissimo"];
 
 impl Menu {
     pub fn novo() -> Self {
@@ -20,8 +44,22 @@ impl Menu {
         pop.add_css_class("gf");
         let caixa = caixa(gtk::Orientation::Vertical, 0, "");
         caixa.set_width_request(230);
-        pop.set_child(Some(&caixa));
-        Menu { pop, caixa }
+        let rolo = gtk::ScrolledWindow::builder().child(&caixa).hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).propagate_natural_width(true).build();
+        pop.set_child(Some(&rolo));
+        // Se as barras ocuparem mais que a folga, a tela dá menos altura do que o pedido: aperta mais um pouco.
+        let p1 = pop.downgrade();
+        rolo.vadjustment().connect_changed(move |a| if a.page_size() > 0.0 && a.upper() > a.page_size() + 1.0 {
+            let p1 = p1.clone();
+            glib::idle_add_local_once(move || if let Some(p) = p1.upgrade() {
+                if let Some(c) = APERTOS.iter().find(|c| !p.has_css_class(c)) {
+                    p.add_css_class(c);
+                }
+            });
+        });
+        // Ao lado do ponteiro, o menu desliza para cima até caber. Embaixo dele, o GTK o encolheria.
+        pop.set_position(gtk::PositionType::Right);
+        pop.set_valign(gtk::Align::Start);
+        Menu { pop, caixa, rolo }
     }
     fn botao(&self, ic: Option<gtk::Image>, t: &str, atalho: &str) -> gtk::Button {
         let b = gtk::Button::new();
@@ -75,10 +113,9 @@ impl Menu {
         let b = self.botao(ic, t, "›");
         let m = Menu::novo();
         montar(&m);
-        m.pop.set_position(gtk::PositionType::Right);
         m.pop.set_parent(&b);
         // Os outros submenus deste menu fecham quando este abre.
-        let (p, irmaos) = (m.pop.downgrade(), self.caixa.downgrade());
+        let (p, irmaos, cx, rolo) = (m.pop.downgrade(), self.caixa.downgrade(), m.caixa.downgrade(), m.rolo.downgrade());
         let abrir = Rc::new(move || {
             let (Some(p), Some(c)) = (p.upgrade(), irmaos.upgrade()) else { return };
             let mut f = c.first_child();
@@ -93,6 +130,9 @@ impl Menu {
                     g = y.next_sibling();
                 }
                 f = x.next_sibling();
+            }
+            if let (Some(cx), Some(rolo), false) = (cx.upgrade(), rolo.upgrade(), p.is_visible()) {
+                caber(&p, &cx, &rolo, c.upcast_ref());
             }
             p.popup();
         });
@@ -116,17 +156,99 @@ impl Menu {
         if let Some(s) = self.caixa.last_child().filter(|c| c.is::<gtk::Separator>()) {
             self.caixa.remove(&s);
         }
-        self.pop.set_parent(onde);
-        self.pop.set_halign(gtk::Align::Start);
-        self.pop.set_position(gtk::PositionType::Bottom);
-        self.pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        self.pop.connect_closed(|p| {
+        // Preso à janela, e não ao item: a lista pode se refazer com o menu aberto.
+        let (mut pai, mut pt) = (onde.clone(), (x, y));
+        if let Some(c) = onde.root().and_downcast::<gtk::Window>().and_then(|w| w.child()) {
+            if let Some(p) = onde.compute_point(&c, &gtk::graphene::Point::new(x as f32, y as f32)) {
+                (pai, pt) = (c, (p.x() as f64, p.y() as f64));
+            }
+        }
+        self.pop.set_parent(&pai);
+        self.pop.set_pointing_to(Some(&gdk::Rectangle::new(pt.0 as i32, pt.1 as i32, 1, 1)));
+        ABERTOS.set(ABERTOS.get() + 1);
+        // Tira o balão da frente do menu.
+        onde.trigger_tooltip_query();
+        let dono = onde.downgrade();
+        self.pop.connect_closed(move |p| {
+            ABERTOS.set(ABERTOS.get().saturating_sub(1));
             // Depois do clique ser entregue.
-            let p = p.clone();
-            glib::idle_add_local_once(move || if p.parent().is_some() { p.unparent() });
+            let (p, dono) = (p.clone(), dono.clone());
+            glib::idle_add_local_once(move || {
+                let w = p.root();
+                if p.parent().is_some() {
+                    p.unparent();
+                }
+                if let Some(w) = w {
+                    passar_clique(&w, dono.upgrade().as_ref());
+                }
+            });
         });
+        caber(&self.pop, &self.caixa, &self.rolo, onde);
         self.pop.popup();
     }
+}
+
+/// O clique fora do menu só fecha o menu: o GTK não o entrega à janela. Se ele caiu num botão (Fechar, Minimizar…), o botão
+/// funciona já nesse clique. O botão que abriu o menu fica de fora: nele, o clique é para fechar.
+fn passar_clique(w: &gtk::Root, dono: Option<&gtk::Widget>) {
+    let Some((s, m)) = w.surface().zip(gdk::Display::default().and_then(|d| d.default_seat()).and_then(|s| s.pointer())) else { return };
+    let Some((x, y, t)) = s.device_position(&m) else { return };
+    if !t.contains(gdk::ModifierType::BUTTON1_MASK) {
+        return;
+    }
+    let (dx, dy) = w.surface_transform();
+    let b = w.pick(x - dx, y - dy, gtk::PickFlags::DEFAULT).and_then(|x| if x.is::<gtk::Button>() { x.downcast().ok() } else { x.ancestor(gtk::Button::static_type()).and_downcast::<gtk::Button>() });
+    if let Some(b) = b.filter(|b| b.is_sensitive() && Some(b.upcast_ref::<gtk::Widget>()) != dono) {
+        b.emit_clicked();
+    }
+}
+
+/// Itens que podem sair do menu, com o nome mostrado nas Configurações. Abrir e Propriedades ficam sempre.
+pub const DE_ITENS: [(&str, &str); 17] = [("aba", "Abrir em nova aba"), ("janela", "Abrir em nova janela"), ("lado", "Abrir ao lado"), ("visao", "Visão rápida"), ("tocar", "Tocar no mini player"),
+    ("recortar", "Recortar"), ("copiar", "Copiar"), ("dentro", "Colar dentro"), ("levar", "Copiar ou mover para"), ("renomear", "Renomear"), ("cor", "Cor"), ("etiqueta", "Etiqueta"),
+    ("favorito", "Pôr nos favoritos"), ("atalho", "Criar atalho aqui"), ("caminho", "Copiar caminho"), ("lixeira", "Mover para a lixeira"), ("apagar", "Apagar para sempre")];
+pub const DO_VAZIO: [(&str, &str); 9] = [("v-pasta", "Criar pasta"), ("v-texto", "Criar arquivo de texto"), ("v-colar", "Colar"), ("v-desfazer", "Desfazer"), ("v-tudo", "Selecionar tudo"),
+    ("v-ordem", "Ordenar por"), ("v-ocultos", "Mostrar ocultos"), ("v-favorito", "Pôr nos favoritos"), ("v-atualizar", "Atualizar")];
+
+fn personalizar(m: &Menu, w: &gtk::Window) {
+    let w = w.clone();
+    m.item("configure", "Personalizar este menu…", "", move || super::preferencias::abrir(&w, "Menu de contexto"));
+}
+
+/// Critérios de ordem desta pasta, ou de todas quando a memória por pasta está desligada.
+pub fn ordem(s: &Menu, local: &gio::File) {
+    let u = local.uri().to_string();
+    let (o, inv) = ordem_de(&u);
+    let nova = |t: &str, sim: bool, v: Ordem, i: bool| {
+        let u = u.clone();
+        s.marca(sim, t, move || { ordenar(&u, v, i); super::nova_ordem() });
+    };
+    if na_lixeira(local) {
+        nova("Data de exclusão", o == Ordem::Excluido, Ordem::Excluido, false);
+    }
+    for (v, n) in Ordem::TODAS {
+        nova(n, o == v, v, false);
+    }
+    s.risco();
+    for (n, i) in o.sentidos().into_iter().zip([false, true]) {
+        nova(n, inv == i, o, i);
+    }
+    s.risco();
+    let (pp, of, cada) = cfg(|c| (c.pastas_primeiro, c.ocultos_fim, c.ordem_por_pasta));
+    s.marca(pp, "Pastas primeiro", move || { mudar(|c| c.pastas_primeiro = !pp); super::nova_ordem() });
+    s.marca(of, "Ocultos por último", move || { mudar(|c| c.ocultos_fim = !of); super::nova_ordem() });
+    s.risco();
+    s.marca(cada, "Lembrar a ordem de cada pasta", move || { mudar(|c| c.ordem_por_pasta = !cada); super::nova_ordem() });
+    if cada && o != Ordem::Excluido {
+        s.item("folder-open", "Usar esta ordem em todas as pastas", "", move || { mudar(|c| { (c.ordem, c.inverso) = (o, inv); c.ordens.clear() }); super::nova_ordem() });
+    }
+}
+
+thread_local! {
+    static ABERTOS: Cell<u32> = const { Cell::new(0) };
+}
+pub fn aberto() -> bool {
+    ABERTOS.get() > 0
 }
 
 fn icone_do_tema(n: &str) -> Option<gtk::Image> {
@@ -137,7 +259,10 @@ fn icone_do_tema(n: &str) -> Option<gtk::Image> {
 
 /// Clique em um ou mais itens.
 pub fn itens(p: &Rc<Painel>, a: Vec<Arq>, onde: &gtk::Widget, x: f64, y: f64) {
-    let (Some(um), Some(j)) = (a.first().cloned(), p.janela()) else { return };
+    let Some(j) = p.janela() else { return };
+    // O tipo vem do conteúdo, e não só do nome: as opções têm de valer para o arquivo de verdade.
+    let a: Vec<Arq> = if a.len() <= 40 { a.iter().map(Arq::certo).collect() } else { a };
+    let Some(um) = a.first().cloned() else { return };
     let m = Menu::novo();
     let w = j.win.clone();
     if na_lixeira(&um.file) {
@@ -146,24 +271,29 @@ pub fn itens(p: &Rc<Painel>, a: Vec<Arq>, onde: &gtk::Widget, x: f64, y: f64) {
         m.risco();
         let (a2, w2) = (a.clone(), w.clone());
         m.item("edit-delete", "Apagar para sempre…", "", move || acoes::apagar(&a2, w2.upcast_ref()));
+        m.risco();
+        m.item("document-properties", "Propriedades", "Alt+Enter", move || dialogos::propriedades(&a, w.upcast_ref()));
         return m.abrir(onde, x, y);
     }
     let so = a.len() == 1;
+    let gravado = a.iter().all(|a| a.caminho().is_some());
     let (p1, a1) = (p.clone(), a.clone());
     m.item("document-open", "Abrir", "Enter", move || p1.abrir(&a1));
     if so && um.pasta() {
         let (j1, f) = (j.clone(), um.file.clone());
-        m.item("tab-new", "Abrir em nova aba", "Ctrl+T", move || j1.nova_aba(&f));
+        if no_menu("aba") { m.item("tab-new", "Abrir em nova aba", "", move || j1.nova_aba(&f)); }
+        let f = um.file.clone();
+        if no_menu("janela") { m.item("window-new", "Abrir em nova janela", "", move || if let Some(a) = super::app() { super::Janela::nova(&a, &f); }); }
         let (j1, f) = (j.clone(), um.file.clone());
-        m.item("view-split-left-right", "Abrir ao lado", "F3", move || j1.dividir(Some(&f)));
+        if no_menu("lado") { m.item("view-split-left-right", "Abrir ao lado", "", move || j1.dividir(Some(&f))); }
     }
-    if !um.pasta() && cfg(|c| c.menu_abrir_com) {
+    if cfg(|c| c.menu_abrir_com) {
         let (a1, w1) = (a.clone(), w.clone());
         m.sub(Some(simbolo("document-open")), "Abrir com", move |s| {
-            for app in gio::AppInfo::recommended_for_type(&a1[0].mime()).into_iter().take(8) {
+            for app in gio::AppInfo::recommended_for_type(&a1[0].mime()).into_iter().filter(|x| x.id().is_none_or(|i| i != format!("{}.desktop", super::ID))).take(10) {
                 let im = app.icon().map(|i| { let g = gtk::Image::from_gicon(&i); g.set_pixel_size(17); g });
-                let a = a1.clone();
-                s.com_imagem(im, app.name().as_ref(), "", move || acoes::abrir_com(&app, &a));
+                let (a, w) = (a1.clone(), w1.clone());
+                s.com_imagem(im, app.name().as_ref(), "", move || acoes::abrir_escolhido(&app, &a, w.upcast_ref()));
             }
             s.risco();
             s.item("list-add", "Outro aplicativo…", "", move || dialogos::abrir_com(&a1, w1.upcast_ref()));
@@ -171,50 +301,101 @@ pub fn itens(p: &Rc<Painel>, a: Vec<Arq>, onde: &gtk::Widget, x: f64, y: f64) {
     }
     if so && !um.pasta() {
         let (p1, a1) = (p.clone(), um.clone());
-        m.item("view-preview", "Visão rápida", "Espaço", move || visao::abrir(&p1, &a1));
+        if no_menu("visao") { m.item("view-preview", "Visão rápida", "Espaço", move || visao::abrir(&p1, &a1)); }
+        if no_menu("tocar") && um.toca() && um.file.is_native() {
+            let (j1, p1, a1) = (j.clone(), p.clone(), um.clone());
+            m.item("media-playback-start", "Tocar no mini player", "", move || j1.tocar(&p1, &a1));
+        }
+        if acoes::e_programa(&um) && um.mime().contains("appimage") || um.nome().to_lowercase().ends_with(".appimage") {
+            let (a1, w1) = (um.clone(), w.clone());
+            m.item("system-run", "Executar o AppImage…", "", move || acoes::rodar_appimage(&a1, w1.upcast_ref()));
+        }
     }
     m.risco();
     let a1 = a.clone();
-    m.item("edit-cut", "Recortar", "Ctrl+X", move || acoes::copiar(&a1, true));
+    if no_menu("recortar") { m.item("edit-cut", "Recortar", "Ctrl+X", move || acoes::copiar(&a1, true)); }
     let a1 = a.clone();
-    m.item("edit-copy", "Copiar", "Ctrl+C", move || acoes::copiar(&a1, false));
-    if so && um.pasta() {
+    if no_menu("copiar") { m.item("edit-copy", "Copiar", "Ctrl+C", move || acoes::copiar(&a1, false)); }
+    if so && um.pasta() && no_menu("dentro") {
         let f = um.file.clone();
         m.item("edit-paste", "Colar dentro", "", move || acoes::colar(&f)).set_sensitive(acoes::pode_colar());
     }
-    let (p1, a1) = (p.clone(), a.clone());
-    m.item("edit-rename", if so { "Renomear…" } else { "Renomear vários…" }, "F2", move || dialogos::renomear(&p1, &a1));
-    m.risco();
-    if cfg(|c| c.menu_gurim) {
-        servicos::por_no_menu(&m, &a);
+    if gravado && no_menu("levar") {
+        let a1 = a.clone();
+        m.sub(Some(simbolo("edit-copy")), "Copiar ou mover para", move |s| acoes::menu_levar(s, &a1));
     }
-    let a1 = a.clone();
-    m.sub(Some(simbolo("bookmark-new")), "Etiqueta", move |s| {
-        for (n, _) in ETIQUETAS {
-            let a = a1.clone();
-            s.marca(a.iter().all(|a| acoes::etiquetas(a).iter().any(|t| t == n)), n, move || acoes::etiquetar(&a, n));
+    let (p1, a1) = (p.clone(), a.clone());
+    if no_menu("renomear") { m.item("edit-rename", if so { "Renomear…" } else { "Renomear vários…" }, "F2", move || dialogos::renomear(&p1, &a1)); }
+    m.risco();
+    if gravado && cfg(|c| c.menu_enviar) {
+        let a1 = a.clone();
+        m.sub(Some(simbolo("compartilhar")), "Compartilhar", move |s| enviar::menu(s, &a1));
+    }
+    if cfg(|c| c.menu_gurim) {
+        let a1 = a.clone();
+        servicos::por_no_menu(&m, &a1);
+    }
+    if gravado && cfg(|c| c.menu_ia) {
+        let (a1, w1) = (a.clone(), w.clone());
+        let l = ia::instaladas();
+        if !l.is_empty() {
+            m.sub(Some(simbolo("ia")), "Inteligência artificial", move |s| ia::menu(s, l, &a1, w1.upcast_ref()));
         }
-    });
+    }
+    if gravado && cfg(|c| c.menu_verificar) {
+        let (a1, w1) = (a.clone(), w.clone());
+        m.item("escudo", "Verificar vírus e defeitos…", "", move || verificar::abrir(&a1, w1.upcast_ref()));
+    }
+    m.risco();
+    if cfg(|c| c.menu_marcar) && gravado {
+        let a1 = a.clone();
+        if no_menu("cor") { m.sub(Some(simbolo("pincel")), "Cor", move |s| {
+            let agora = marcas::cor_de(&a1[0]);
+            for (n, t, c) in marcas::CORES {
+                let a = a1.clone();
+                let b = s.com_imagem(None, t, if agora == Some(c) { "✓" } else { "" }, move || marcas::colorir(&a, n));
+                if let Some(l) = b.child().and_downcast::<gtk::Box>() {
+                    if let Some(f) = l.first_child() { l.remove(&f) }
+                    let q = caixa(gtk::Orientation::Horizontal, 0, "");
+                    q.set_size_request(17, -1);
+                    q.append(&marcas::bolinha(c, 14));
+                    l.prepend(&q);
+                }
+            }
+            s.risco();
+            s.item("window-close", "Sem cor", "", move || marcas::colorir(&a1, "")).set_sensitive(agora.is_some());
+        }); }
+        let a1 = a.clone();
+        if no_menu("etiqueta") { m.sub(Some(simbolo("bookmark-new")), "Etiqueta", move |s| {
+            for (n, _) in ETIQUETAS {
+                let a = a1.clone();
+                s.marca(a.iter().all(|a| acoes::etiquetas(a).iter().any(|t| t == n)), n, move || acoes::etiquetar(&a, n));
+            }
+        }); }
+    }
+    let f: Vec<_> = a.iter().map(|a| a.file.clone()).collect();
+    let ja = f.iter().all(marcas::favorito);
+    if no_menu("favorito") { m.item("estrela", if ja { "Tirar dos favoritos" } else { "Pôr nos favoritos" }, "", move || if ja { marcas::desfavoritar(&f) } else { marcas::favoritar(&f, None) }); }
     if so && um.pasta() {
-        let u = um.file.uri().to_string();
-        let ja = cfg(|c| c.fixados.contains(&u));
-        m.item("pin", if ja { "Tirar da lateral" } else { "Fixar na lateral" }, "", move || {
-            mudar(|c| if ja { c.fixados.retain(|x| *x != u) } else { c.fixados.push(u.clone()) });
-            super::refazer_laterais();
-        });
         if let (true, Some(c)) = (cfg(|c| c.menu_terminal), um.caminho()) {
             m.item("utilities-terminal", "Abrir terminal aqui", "F4", move || acoes::terminal(&c));
         }
     }
-    let t = a.iter().filter_map(|a| a.caminho()).map(|c| c.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n");
-    m.item("link", "Copiar caminho", "Ctrl+Shift+C", move || acoes::copiar_texto(&t));
+    if gravado && no_menu("atalho") {
+        let a1 = a.clone();
+        m.item("link", "Criar atalho aqui", "", move || acoes::atalhos(&a1.iter().map(|a| a.file.clone()).collect::<Vec<_>>(), None));
+    }
+    let t = a.iter().map(|a| a.caminho().map(|c| c.to_string_lossy().into_owned()).unwrap_or_else(|| a.file.uri().into())).collect::<Vec<_>>().join("\n");
+    if no_menu("caminho") { m.item("edit-copy", "Copiar caminho", "Ctrl+Shift+C", move || acoes::copiar_texto(&t)); }
     m.risco();
     let (a1, w1) = (a.clone(), w.clone());
-    m.item("user-trash", "Mover para a lixeira", "Del", move || acoes::lixeira(&a1, w1.upcast_ref()));
+    if no_menu("lixeira") { m.item("user-trash", "Mover para a lixeira", "Del", move || acoes::lixeira(&a1, w1.upcast_ref())); }
     let (a1, w1) = (a.clone(), w.clone());
-    m.item("edit-delete", "Apagar para sempre…", "Shift+Del", move || acoes::apagar(&a1, w1.upcast_ref()));
+    if no_menu("apagar") { m.item("edit-delete", "Apagar para sempre…", "Shift+Del", move || acoes::apagar(&a1, w1.upcast_ref())); }
     m.risco();
-    m.item("document-properties", "Propriedades", "Alt+Enter", move || dialogos::propriedades(&a, w.upcast_ref()));
+    let w1 = w.clone();
+    m.item("document-properties", "Propriedades", "Alt+Enter", move || dialogos::propriedades(&a, w1.upcast_ref()));
+    personalizar(&m, w.upcast_ref());
     m.abrir(onde, x, y);
 }
 
@@ -225,55 +406,107 @@ pub fn fundo(p: &Rc<Painel>, local: &gio::File, onde: &gtk::Widget, x: f64, y: f
     let w = j.win.clone();
     if na_lixeira(local) {
         m.item("edit-delete", "Esvaziar a lixeira…", "", move || dialogos::esvaziar(w.upcast_ref()));
+        m.risco();
+        m.sub(Some(simbolo("view-sort-ascending")), "Ordenar por", |s| ordem(s, local));
         return m.abrir(onde, x, y);
     }
     let (p1, f) = (p.clone(), local.clone());
-    m.item("folder-new", "Criar pasta…", "F10", move || dialogos::criar(&p1, &f, true));
+    if no_menu("v-pasta") { m.item("folder-new", "Criar pasta…", "F10", move || dialogos::criar(&p1, &f, true)); }
     let (p1, f) = (p.clone(), local.clone());
-    m.item("document-new", "Criar arquivo de texto…", "", move || dialogos::criar(&p1, &f, false));
+    if no_menu("v-texto") { m.item("document-new", "Criar arquivo de texto…", "", move || dialogos::criar(&p1, &f, false)); }
     m.risco();
     let f = local.clone();
-    m.item("edit-paste", "Colar", "Ctrl+V", move || acoes::colar(&f)).set_sensitive(acoes::pode_colar());
-    m.item("edit-undo", "Desfazer", "Ctrl+Z", operacoes::desfazer).set_sensitive(operacoes::pode_desfazer());
+    if no_menu("v-colar") { m.item("edit-paste", "Colar", "Ctrl+V", move || acoes::colar(&f)).set_sensitive(acoes::pode_colar()); }
+    if no_menu("v-desfazer") { m.item("edit-undo", "Desfazer", "Ctrl+Z", operacoes::desfazer).set_sensitive(operacoes::pode_desfazer()); }
     let p1 = p.clone();
-    m.item("edit-select-all", "Selecionar tudo", "Ctrl+A", move || p1.selecionar_tudo());
+    if no_menu("v-tudo") { m.item("edit-select-all", "Selecionar tudo", "Ctrl+A", move || p1.selecionar_tudo()); }
     m.risco();
-    m.sub(Some(simbolo("view-sort-ascending")), "Ordenar por", |s| {
-        let (o, inv, pp) = cfg(|c| (c.ordem, c.inverso, c.pastas_primeiro));
-        for (n, v) in [("Nome", Ordem::Nome), ("Data", Ordem::Data), ("Tamanho", Ordem::Tamanho), ("Tipo", Ordem::Tipo)] {
-            s.marca(o == v, n, move || { mudar(|c| c.ordem = v); super::reordenar() });
-        }
-        s.risco();
-        s.marca(inv, "Ordem inversa", move || { mudar(|c| c.inverso = !inv); super::reordenar() });
-        s.marca(pp, "Pastas primeiro", move || { mudar(|c| c.pastas_primeiro = !pp); super::reordenar() });
-    });
+    if no_menu("v-ordem") { m.sub(Some(simbolo("view-sort-ascending")), "Ordenar por", |s| ordem(s, local)); }
     let oc = cfg(|c| c.ocultos);
-    m.marca(oc, "Mostrar ocultos", move || { mudar(|c| c.ocultos = !oc); super::reordenar() });
+    if no_menu("v-ocultos") { m.marca(oc, "Mostrar ocultos", move || { mudar(|c| c.ocultos = !oc); super::reordenar() }); }
     if let (true, Some(c)) = (cfg(|c| c.menu_terminal), local.path()) {
         m.item("utilities-terminal", "Abrir terminal aqui", "F4", move || acoes::terminal(&c));
     }
+    let f = local.clone();
+    let ja = marcas::favorito(&f);
+    if no_menu("v-favorito") { m.item("estrela", if ja { "Tirar dos favoritos" } else { "Pôr nos favoritos" }, "", move || if ja { marcas::desfavoritar(std::slice::from_ref(&f)) } else { marcas::favoritar(std::slice::from_ref(&f), None) }); }
+    if let Some(a) = Arq::ler(local).filter(|a| a.caminho().is_some()) {
+        if cfg(|c| c.menu_ia) {
+            let l = ia::instaladas();
+            let (a1, w1) = (a.clone(), w.clone());
+            if !l.is_empty() {
+                m.sub(Some(simbolo("ia")), "Inteligência artificial", move |s| ia::menu(s, l, &[a1], w1.upcast_ref()));
+            }
+        }
+        if cfg(|c| c.menu_verificar) {
+            let w1 = w.clone();
+            m.item("escudo", "Verificar vírus e defeitos…", "", move || verificar::abrir(std::slice::from_ref(&a), w1.upcast_ref()));
+        }
+    }
+    let p1 = p.clone();
+    if no_menu("v-atualizar") { m.item("view-refresh", "Atualizar", "F5", move || p1.montar()); }
     m.risco();
     let f = local.clone();
-    m.item("document-properties", "Propriedades da pasta", "", move || if let Some(a) = Arq::ler(&f) { dialogos::propriedades(&[a], w.upcast_ref()) });
+    let w1 = w.clone();
+    m.item("document-properties", "Propriedades da pasta", "", move || if let Some(a) = Arq::ler(&f) { dialogos::propriedades(&[a], w1.upcast_ref()) });
+    personalizar(&m, w.upcast_ref());
     m.abrir(onde, x, y);
 }
 
-/// Arquivos soltos em uma pasta: sempre pergunta, para nada mudar de lugar sem querer.
+/// O que o ponteiro mostra enquanto arrasta por cima deste lugar.
+pub fn gesto(t: &gtk::DropTarget) -> gdk::DragAction {
+    let pode = t.current_drop().map(|d| d.actions()).unwrap_or(gdk::DragAction::COPY);
+    for a in [gdk::DragAction::MOVE, gdk::DragAction::COPY, gdk::DragAction::LINK] {
+        if pode.contains(a) {
+            return a;
+        }
+    }
+    gdk::DragAction::COPY
+}
+
+fn mesmo_disco(d: &std::path::Path, f: &[gio::File]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(n) = d.metadata().map(|m| m.dev()) else { return false };
+    f.iter().all(|f| f.path().and_then(|p| p.symlink_metadata().ok()).is_some_and(|m| m.dev() == n))
+}
+
+/// Arquivos soltos em uma pasta. Shift move, Ctrl copia, os dois juntos criam atalho; sem tecla, vale a escolha das
+/// Configurações (de fábrica, perguntar: nada muda de lugar sem querer).
 pub fn soltar(destino: &gio::File, f: Vec<gio::File>, onde: &gtk::Widget, x: f64, y: f64) {
     let Some(d) = destino.path() else { return };
-    if f.iter().any(|a| a.equal(destino)) {
+    if f.is_empty() || f.iter().any(|a| a.equal(destino)) {
         return;
+    }
+    let daqui = f.iter().all(|a| a.parent().is_some_and(|p| p.equal(destino)));
+    let tecla = gdk::Display::default().and_then(|t| t.default_seat()).and_then(|s| s.keyboard()).map(|k| k.modifier_state()).unwrap_or(gdk::ModifierType::empty());
+    let (c, s) = (tecla.contains(gdk::ModifierType::CONTROL_MASK), tecla.contains(gdk::ModifierType::SHIFT_MASK));
+    let (d1, f1, dest) = (d.clone(), f.clone(), destino.clone());
+    let fazer = Rc::new(move |t: Option<crate::motor::Tipo>| match t {
+        Some(t) => if let Some(c) = acoes::caminhos(&f1) { operacoes::levar(t, c, d1.clone()) },
+        None => acoes::atalhos(&f1, Some(&dest)),
+    });
+    use crate::motor::Tipo::{Copiar, Mover};
+    match (c, s) {
+        (true, true) => return fazer(None),
+        (true, false) => return fazer(Some(Copiar)),
+        (false, true) if !daqui => return fazer(Some(Mover)),
+        // Soltar no mesmo lugar, sem tecla, é desistir.
+        _ if daqui => return,
+        _ if cfg(|c| c.soltar == Soltar::Automatico) => return fazer(Some(if mesmo_disco(&d, &f) { Mover } else { Copiar })),
+        _ => {}
     }
     let m = Menu::novo();
     m.rotulo(&nome_do_local(destino));
-    let (d1, f1) = (d.clone(), f.clone());
-    m.item("edit-copy", "Copiar para cá", "", move || if let Some(c) = acoes::caminhos(&f1) { operacoes::levar(crate::motor::Tipo::Copiar, c, d1.clone()) });
-    if !f.iter().all(|a| a.parent().is_some_and(|p| p.equal(destino))) {
-        m.item("go-next", "Mover para cá", "", move || if let Some(c) = acoes::caminhos(&f) { operacoes::levar(crate::motor::Tipo::Mover, c, d.clone()) });
-    }
+    let g = fazer.clone();
+    m.item("go-next", "Mover para cá", "Shift", move || g(Some(Mover)));
+    let g = fazer.clone();
+    m.item("edit-copy", "Copiar para cá", "Ctrl", move || g(Some(Copiar)));
+    m.item("link", "Criar atalho aqui", "Ctrl+Shift", move || fazer(None));
     m.risco();
     m.item("window-close", "Cancelar", "Esc", || {});
-    m.abrir(onde, x, y);
+    // O arrasto precisa terminar antes: um menu aberto no meio dele se fecha sozinho.
+    let onde = onde.clone();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || m.abrir(&onde, x, y));
 }
 
 pub fn icone(n: &str) -> Option<gtk::Image> {

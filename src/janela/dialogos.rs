@@ -84,6 +84,131 @@ pub fn aviso(titulo: &str, t: &str) {
     b.grab_focus();
 }
 
+/// Pede usuário e senha e confirma a identidade de um servidor. A senha passa daqui direto para o serviço que conecta:
+/// não vai para arquivo, registro nem linha de comando. Sem resposta, a conexão é cancelada.
+pub fn acesso(pai: &gtk::Window, nome: &str, aberto: bool) -> (gio::MountOperation, Rc<std::cell::Cell<bool>>) {
+    let desistiu = Rc::new(std::cell::Cell::new(false));
+    let (d1, d2) = (desistiu.clone(), desistiu.clone());
+    let op = gio::MountOperation::new();
+    let vezes = std::cell::Cell::new(0);
+    let (pai1, nome1) = (pai.clone(), limpo(nome));
+    op.connect_ask_password(move |op, _, usuario, dominio, pede| {
+        // Sem parar o sinal aqui, o GIO responde "não tratado" sozinho antes da pessoa.
+        op.stop_signal_emission_by_name("ask-password");
+        let (w, c) = base("Entrar", Some(&pai1), 480, 200);
+        c.append(&texto(&format!("“{nome1}” pede uma senha."), ""));
+        if vezes.replace(vezes.get() + 1) > 0 {
+            c.append(&texto("Usuário ou senha não aceitos. Tente de novo.", "erro"));
+        }
+        if aberto {
+            c.append(&texto("Esta conexão não é protegida: a senha passa aberta pela rede.", "erro"));
+        }
+        let campo = |t: &str, v: &str| {
+            c.append(&rotulo(t, "mono"));
+            let e = gtk::Entry::builder().text(v).max_length(512).build();
+            c.append(&e);
+            e
+        };
+        let usu = pede.contains(gio::AskPasswordFlags::NEED_USERNAME).then(|| campo("USUÁRIO", usuario));
+        // O domínio só importa em redes de empresa; "WORKGROUP" e "SAMBA" são o normal de uma casa.
+        let dom = (pede.contains(gio::AskPasswordFlags::NEED_DOMAIN) && !["", "WORKGROUP", "SAMBA"].contains(&dominio.to_uppercase().as_str())).then(|| campo("DOMÍNIO", dominio));
+        let dominio = dominio.to_string();
+        let sen = pede.contains(gio::AskPasswordFlags::NEED_PASSWORD).then(|| {
+            c.append(&rotulo("SENHA", "mono"));
+            let e = gtk::PasswordEntry::builder().show_peek_icon(true).build();
+            c.append(&e);
+            e
+        });
+        let guarda = gtk::CheckButton::with_label("Guardar no cofre de senhas do sistema");
+        if pede.contains(gio::AskPasswordFlags::SAVING_SUPPORTED) { c.append(&guarda) }
+        let p = pes(&c);
+        let feito = Rc::new(std::cell::Cell::new(false));
+        p.append(&bt("Cancelar", "", fecha(&w)));
+        if pede.contains(gio::AskPasswordFlags::ANONYMOUS_SUPPORTED) {
+            let (op, w, f) = (op.clone(), w.clone(), feito.clone());
+            p.append(&bt("Entrar sem senha", "", move |_| {
+                op.set_anonymous(true);
+                f.set(true);
+                op.reply(gio::MountOperationResult::Handled);
+                w.close();
+            }));
+        }
+        let entrar = {
+            let (op, w, f, usu, dom, sen) = (op.clone(), w.clone(), feito.clone(), usu.clone(), dom, sen.clone());
+            Rc::new(move || {
+                op.set_anonymous(false);
+                if let Some(u) = &usu { op.set_username(Some(&u.text())) }
+                op.set_domain(Some(&dom.as_ref().map_or(dominio.clone(), |d| d.text().to_string())));
+                if let Some(s) = &sen {
+                    op.set_password(Some(&s.text()));
+                    s.set_text("");
+                }
+                op.set_password_save(if guarda.is_active() { gio::PasswordSave::Permanently } else { gio::PasswordSave::Never });
+                f.set(true);
+                op.reply(gio::MountOperationResult::Handled);
+                w.close();
+            })
+        };
+        let e1 = entrar.clone();
+        p.append(&bt("Entrar", "pri", move |_| e1()));
+        if let Some(s) = &sen { s.connect_activate(move |_| entrar()); }
+        let (op, d) = (op.clone(), d1.clone());
+        w.connect_close_request(move |_| {
+            if !feito.replace(true) {
+                d.set(true);
+                op.reply(gio::MountOperationResult::Aborted);
+            }
+            glib::Propagation::Proceed
+        });
+        w.present();
+        match (&usu, &sen) {
+            (Some(u), _) if u.text().is_empty() => { u.grab_focus(); }
+            (_, Some(s)) => { s.grab_focus(); }
+            _ => {}
+        }
+    });
+    let pai = pai.clone();
+    // O binding do GIO ainda não traz este sinal pronto.
+    op.connect_local("ask-question", false, move |v| {
+        let op = v[0].get::<gio::MountOperation>().ok()?;
+        let (recado, opcoes) = (v[1].get::<String>().unwrap_or_default(), v[2].get::<Vec<String>>().unwrap_or_default());
+        op.stop_signal_emission_by_name("ask-question");
+        let (w, c) = base("Confira antes de continuar", Some(&pai), 540, 260);
+        c.append(&texto("Na primeira vez num servidor isto é normal. Se você já usou este servidor neste computador, pare: alguém pode estar no meio do caminho.", ""));
+        // Alguns servidores mandam uma chave que o serviço não sabe descrever, e ele escreve "???".
+        for l in recado.lines().map(str::trim).filter(|l| !l.is_empty() && !l.contains("???")).take(8) {
+            c.append(&texto(&limpo(l).chars().take(400).collect::<String>(), "suave"));
+        }
+        let p = pes(&c);
+        let feito = Rc::new(std::cell::Cell::new(false));
+        let seguro = bt("Cancelar", "pri", fecha(&w));
+        p.append(&seguro);
+        for (i, t) in opcoes.iter().enumerate().take(3) {
+            // A última opção do sistema é sempre desistir, e "Cancelar" já faz isso.
+            if i + 1 == opcoes.len() && i > 0 { continue }
+            let (op, w, f) = (op.clone(), w.clone(), feito.clone());
+            p.append(&bt(&limpo(t), "perigo", move |_| {
+                op.set_choice(i as i32);
+                f.set(true);
+                op.reply(gio::MountOperationResult::Handled);
+                w.close();
+            }));
+        }
+        let (op, d) = (op.clone(), d2.clone());
+        w.connect_close_request(move |_| {
+            if !feito.replace(true) {
+                d.set(true);
+                op.reply(gio::MountOperationResult::Aborted);
+            }
+            glib::Propagation::Proceed
+        });
+        w.present();
+        seguro.grab_focus();
+        None
+    });
+    (op, desistiu)
+}
+
 pub fn perguntar(pai: &gtk::Window, titulo: &str, t: &str, sim: &str, classe: &str, f: impl Fn() + 'static) {
     let (w, c) = base(titulo, Some(pai), 480, 190);
     c.append(&texto(t, "suave"));
@@ -145,7 +270,7 @@ fn lado(t: &str, x: &motor::Lado, destaque: bool) -> gtk::Box {
     pilha.add_named(&foto, Some("f"));
     b.append(&pilha);
     if let Some(m) = info.and_then(|i| i.content_type()).filter(|_| !x.pasta) {
-        isolado::miniatura(&x.caminho, &m, x.modificado, x.tamanho as i64, 320, move |t| {
+        isolado::miniatura(&x.caminho, &f.uri(), &m, x.modificado, x.tamanho as i64, 256, move |t| {
             foto.set_paintable(Some(&t));
             pilha.set_visible_child_name("f");
         });
@@ -190,6 +315,7 @@ pub fn conflito(k: &Conflito, resp: Resp) {
             }
         }
     };
+    p.append(&bt("Cancelar tudo", "", responder(Resposta::Cancelar)));
     p.append(&bt("Pular", "", responder(Resposta::Pular)));
     let s = bt("Substituir", "", responder(Resposta::Substituir));
     s.set_sensitive(k.pode_substituir);
@@ -197,10 +323,10 @@ pub fn conflito(k: &Conflito, resp: Resp) {
     let d = bt("Manter os dois", "pri", responder(Resposta::ManterDois));
     p.append(&d);
     c.append(&p);
-    // Fechar a janela é cancelar a operação, sem mexer em nada.
+    // Fechar a janela pula só este item: não mexe em nada e a cópia dos outros continua.
     w.connect_close_request(move |_| {
         if let Some(tx) = resp.borrow_mut().take() {
-            let _ = tx.send(Decisao { resposta: Resposta::Cancelar, para_todos: false });
+            let _ = tx.send(Decisao { resposta: Resposta::Pular, para_todos: false });
         }
         PERGUNTA.set(false);
         glib::Propagation::Proceed
@@ -437,17 +563,17 @@ pub fn abrir_com(a: &[Arq], pai: &gtk::Window) {
         b.set_child(Some(&h));
         l.append(&b);
         botoes.push((super::lista::sem_acento(&app.name()), b.clone()));
-        let (a, w, s, m) = (a.to_vec(), w.downgrade(), sempre.clone(), m.clone());
+        let (a, w, s, m, pai1) = (a.to_vec(), w.downgrade(), sempre.clone(), m.clone(), pai.clone());
         b.connect_clicked(move |_| {
             if s.is_active() {
                 if let Err(e) = app.set_as_default_for_type(&m) {
                     aviso("Não consegui guardar a escolha", e.message());
                 }
             }
-            acoes::abrir_com(&app, &a);
             if let Some(w) = w.upgrade() {
                 w.close();
             }
+            acoes::abrir_escolhido(&app, &a, &pai1);
         });
     }
     busca.connect_changed(move |e| {
@@ -458,19 +584,29 @@ pub fn abrir_com(a: &[Arq], pai: &gtk::Window) {
     busca.grab_focus();
 }
 
+/// Soma sem recursão: uma pasta com milhares de níveis não derruba o programa.
 fn somar(p: &std::path::Path, n: &mut u64, b: &mut u64, para: &std::sync::atomic::AtomicBool) {
-    if para.load(std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
-    let Ok(m) = std::fs::symlink_metadata(p) else { return };
-    *n += 1;
-    if m.is_dir() {
-        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
-            somar(&e.path(), n, b, para);
+    let mut fila = vec![p.to_owned()];
+    while let Some(p) = fila.pop() {
+        if para.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
         }
-    } else {
-        *b += m.len();
+        let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+        *n += 1;
+        if m.is_dir() {
+            fila.extend(std::fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()));
+        } else {
+            *b += m.len();
+        }
     }
+}
+
+/// Nome do dono de um arquivo.
+pub fn dono(uid: u32) -> String {
+    if uid == rustix::process::getuid().as_raw() {
+        return glib::user_name().to_string_lossy().into_owned();
+    }
+    std::fs::read_to_string("/etc/passwd").ok().and_then(|t| t.lines().find_map(|l| { let p: Vec<_> = l.split(':').collect(); (p.get(2)? == &uid.to_string()).then(|| p[0].to_string()) })).unwrap_or(uid.to_string())
 }
 
 pub fn propriedades(a: &[Arq], pai: &gtk::Window) {
@@ -521,12 +657,16 @@ pub fn propriedades(a: &[Arq], pai: &gtk::Window) {
     w.connect_close_request(move |_| { parar.store(true, std::sync::atomic::Ordering::Relaxed); glib::Propagation::Proceed });
     if let (true, Some(p)) = (so, cam.first().cloned()) {
         par(&d, "Modificado", &data(um.modificado()));
+        if let Some(s) = acoes::veio_de(&p) {
+            par(&d, "Baixado de", &s);
+        }
         if let Ok(m) = std::fs::symlink_metadata(&p) {
             if m.is_symlink() {
                 par(&d, "Aponta para", &std::fs::read_link(&p).map(|x| x.to_string_lossy().into_owned()).unwrap_or_default());
             }
             let meu = m.uid() == rustix::process::getuid().as_raw();
             let q = |b: u32| match (m.mode() >> b) & 6 { 6 => "ler e gravar", 4 => "só ler", 2 => "só gravar", _ => "nada" };
+            par(&d, "Dono", &dono(m.uid()));
             par(&d, "Permissões", &format!("Você: {}\nGrupo: {}\nOutros: {}", if meu { q(6).to_string() } else { "arquivo de outro usuário".into() }, q(3), q(0)));
             if meu && m.is_file() {
                 let l = caixa(gtk::Orientation::Horizontal, 10, "par");
@@ -559,7 +699,7 @@ pub fn propriedades(a: &[Arq], pai: &gtk::Window) {
                     b.set_sensitive(false);
                     glib::spawn_future_local(async move {
                         let s = gio::spawn_blocking(move || -> std::io::Result<String> {
-                            let mut f = std::fs::File::open(p)?;
+                            let mut f = isolado::abrir_leitura(&p).ok_or(std::io::ErrorKind::Unsupported)?;
                             let mut k = glib::Checksum::new(glib::ChecksumType::Sha256).ok_or(std::io::ErrorKind::Other)?;
                             let mut b = vec![0; 1 << 20];
                             loop {
@@ -593,7 +733,7 @@ pub fn propriedades(a: &[Arq], pai: &gtk::Window) {
 }
 
 pub fn sobre(pai: &gtk::Window) {
-    let (w, c) = base("Sobre", Some(pai), 620, 400);
+    let (w, c) = base("Sobre", Some(pai), 680, 470);
     let h = caixa(gtk::Orientation::Horizontal, 22, "");
     let i = gtk::Image::from_icon_name("gurim-files");
     i.set_pixel_size(112);
@@ -604,15 +744,24 @@ pub fn sobre(pai: &gtk::Window) {
     v.append(&rotulo("Gurim Files", "h2"));
     v.append(&rotulo(&format!("Versão {}", super::versao()), "suave"));
     v.append(&texto("Gerenciador de arquivos do Gurim OS, feito em Rust com GTK4.", ""));
-    v.append(&texto("Toda cópia é gravada num arquivo temporário, conferida no disco e só então recebe o nome final.", "suave"));
+    let k = caixa(gtk::Orientation::Vertical, 5, "cartao destaque");
+    k.append(&rotulo("PROJETO DE ORIGEM", "mono"));
+    k.append(&texto("Fork do Colunas, de Fabricio Polito.", "forte"));
+    k.append(&texto("O Colunas é o gerenciador de arquivos em colunas para Linux, em Rust, que deu origem a este projeto. Copyright © 2026 Fabricio Polito, licença MIT.", "suave"));
+    let l = bt("github.com/fabriciopolito/colunas", "", |_| abrir_site("https://github.com/fabriciopolito/colunas"));
+    l.set_halign(gtk::Align::Start);
+    k.append(&l);
+    v.append(&k);
     v.append(&texto("Esta é uma versão de testes. Mantenha uma cópia de segurança do que é importante.", "suave"));
-    v.append(&texto("Ériton Nascimento e equipe do Gurim OS. Licença GPL-3.0 ou posterior. Símbolos do tema Breeze, do KDE (LGPL-3.0).", "suave"));
+    v.append(&texto("Gurim Files: Ériton Nascimento e equipe do Gurim OS, licença GPL-3.0 ou posterior. Símbolos do tema Breeze, do KDE (LGPL-3.0).", "suave"));
     h.append(&v);
     c.append(&h);
     let p = pes(&c);
-    p.append(&bt("Código-fonte", "", |_| {
-        let _ = gio::AppInfo::launch_default_for_uri("https://github.com/eritongrnascimento-svg/gurim-files", gio::AppLaunchContext::NONE);
-    }));
+    p.append(&bt("Código-fonte", "", |_| abrir_site("https://github.com/eritongrnascimento-svg/gurim-files")));
     p.append(&bt("Fechar", "pri", fecha(&w)));
     w.present();
+}
+
+fn abrir_site(u: &str) {
+    let _ = gio::AppInfo::launch_default_for_uri(u, gio::AppLaunchContext::NONE);
 }

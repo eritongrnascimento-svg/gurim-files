@@ -2,6 +2,8 @@
 
 Gerenciador de arquivos do Gurim OS, escrito em Rust com GTK 4. Não depende do KDE.
 
+**Fork do [Colunas](https://github.com/fabriciopolito/colunas), de Fabricio Polito** (licença MIT). O Colunas deu origem a este projeto, com a navegação em colunas; esta versão foi reescrita com GTK 4.
+
 ![Modo Tradicional](capturas/1-tradicional.png)
 
 **É uma versão de testes e é opcional.** Ela não troca nem remove o gerenciador de arquivos que você já usa. Se quiser abrir as pastas com o Gurim Files, ligue a opção em *Configurações → Modos e pastas*; desligar devolve tudo como era.
@@ -25,6 +27,16 @@ Os dois têm abas, tela dividida, visão rápida (barra de espaço), etiquetas, 
 
 ![Opções de aparência](capturas/3-aparencia.png)
 
+## O que mais ele faz
+
+- **Meu computador e rede:** discos, pendrives, aparelhos encontrados na rede e conexão com servidores SFTP, Windows, NAS, WebDAV e FTP.
+- **Discos:** desconectar, verificar, corrigir, otimizar, procurar blocos ruins e formatar. O disco do sistema nunca é formatado.
+- **Mini player** de áudio e vídeo na própria janela.
+- **Verificação** de vírus (com o ClamAV, se instalado), de arquivos com defeito e de programas disfarçados de documento.
+- **Ordenação** por nome, datas, tipo, extensão, tamanho, etiqueta, dono ou permissões: uma só para todas as pastas ou uma para cada pasta.
+- **Cópias à vista:** fechar a janela da cópia não cancela nada; o andamento continua na lateral.
+- **Menu de contexto** que você personaliza, com compartilhar, cores, favoritos, as ações instaladas no sistema e a inteligência artificial que você já tiver no computador. Nada é enviado a uma IA sem você escolher.
+
 ## Como os arquivos são protegidos
 
 1. A cópia é gravada com um nome temporário, na pasta de destino.
@@ -36,6 +48,15 @@ Os dois têm abas, tela dividida, visão rápida (barra de espaço), etiquetas, 
 Um diário anota cada operação. Se a energia cair ou o programa for encerrado, ele oferece continuar de onde parou. Um arquivo que já existe nunca é trocado sem você pedir.
 
 Miniaturas e prévias são geradas num processo isolado, sem rede e sem acesso aos seus outros arquivos. O programa se recusa a rodar como administrador.
+
+Outras proteções:
+
+- Senhas de servidores vão direto para o serviço que conecta; só ficam no cofre do sistema se você marcar.
+- Se a identidade de um servidor SFTP mudar, a conexão é recusada.
+- Um endereço que chega de outro programa só abre depois de você confirmar.
+- Dois cliques nunca rodam um programa sem aviso, e um atalho `.desktop` abre como texto.
+- Um pendrive não consegue usar a lixeira dele para gravar arquivos na sua pasta pessoal.
+- Fotos de pendrives e de discos com senha não deixam miniaturas no computador.
 
 ### O que foi testado
 
@@ -54,7 +75,7 @@ Numa máquina virtual, com um disco que registra cada gravação e simula a qued
 
 ## Ainda não tem
 
-Pastas de rede, copiar para dentro do celular, comparar arquivos e filtro por etiqueta na lateral.
+Copiar para dentro do celular, comparar arquivos e filtro por etiqueta na lateral.
 
 ## Gerar o pacote
 
@@ -80,6 +101,6 @@ cargo test
 
 ## Licença
 
-[GPL-3.0](LICENSE) ou posterior. Os ícones de `dados/icones` vêm do Breeze, do KDE, sob LGPL-3.0 ou posterior.
+[GPL-3.0](LICENSE) ou posterior. O [Colunas](https://github.com/fabriciopolito/colunas) é Copyright © 2026 Fabricio Polito, licença MIT; o aviso completo está em `empacotamento/copyright`. Os ícones de `dados/icones` vêm do Breeze, do KDE, sob LGPL-3.0 ou posterior.
 
 Feito por Ériton Nascimento e equipe do [Gurim OS](https://gurimos.cloud).

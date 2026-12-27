@@ -1,8 +1,8 @@
 //! Um painel navega por uma pasta, no modo Tradicional ou no modo Colunas.
 use super::comum::*;
-use super::config::{cfg, mudar, Exibicao, Modo, Ordem};
+use super::config::{cfg, mudar, ordem_de, ordenar, Exibicao, Modo, Ordem};
 use super::lista::*;
-use super::{acoes, menu, Janela};
+use super::{acoes, lugares, menu, Janela};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
@@ -24,6 +24,8 @@ pub struct Painel {
     escolher: RefCell<Option<gio::File>>,
     busca: Cell<u64>,
     eu: RefCell<Weak<Painel>>,
+    /// Listas de onde um arrasto saiu. Se sumissem no meio dele, o arrasto seria cancelado.
+    guardadas: RefCell<Vec<gtk::Widget>>,
 }
 
 struct Ouv(Weak<Painel>);
@@ -36,6 +38,11 @@ impl Ouvinte for Ouv {
     }
     fn soltar(&self, d: &gio::File, f: Vec<gio::File>, onde: &gtk::Widget, x: f64, y: f64) {
         menu::soltar(d, f, onde, x, y);
+    }
+    fn entrar(&self, d: &gio::File) {
+        if let Some(p) = self.0.upgrade() {
+            p.entrar(d);
+        }
     }
 }
 
@@ -50,7 +57,7 @@ impl Painel {
         let p = Rc::new(Painel {
             raiz, corpo, janela: Rc::downgrade(janela), local: RefCell::new(local.clone()), tras: Default::default(), frente: Default::default(),
             listas: Default::default(), colunas: Default::default(), foco: Cell::new(None), trava: Trava(Cell::new(false)), escolher: RefCell::new(None),
-            busca: Cell::new(0), eu: RefCell::new(Weak::new()),
+            busca: Cell::new(0), eu: RefCell::new(Weak::new()), guardadas: Default::default(),
         });
         *p.eu.borrow_mut() = Rc::downgrade(&p);
         let g = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
@@ -104,6 +111,27 @@ impl Painel {
         self.frente.borrow_mut().clear();
         *self.local.borrow_mut() = f.clone();
         self.montar();
+    }
+    /// Abre uma pasta no meio de um arrasto.
+    pub fn entrar(&self, f: &gio::File) {
+        if f.equal(&*self.local.borrow()) || e_pagina(f) {
+            return;
+        }
+        let mut w = self.corpo.first_child();
+        while let Some(x) = w {
+            w = x.next_sibling();
+            self.guardadas.borrow_mut().push(x);
+        }
+        self.ir(f);
+        let p = self.eu.borrow().clone();
+        glib::timeout_add_seconds_local_once(90, move || if let Some(p) = p.upgrade() { drop(p.guardadas.take()) });
+    }
+    /// Tecla Menu ou Shift+F10.
+    pub fn menu_do_teclado(&self) {
+        let (p, s) = (self.rc(), self.selecao());
+        let w = self.janela().and_then(|j| gtk::prelude::GtkWindowExt::focus(&j.win)).filter(|w| w.is_ancestor(&self.raiz)).unwrap_or(self.corpo.clone().upcast());
+        let (x, y) = (w.width() as f64 / 2.0, (w.height() as f64 / 2.0).min(60.0));
+        if s.is_empty() { if !e_pagina(&self.local()) { menu::fundo(&p, &self.local(), &w, x, y) } } else { menu::itens(&p, s, &w, x, y) }
     }
     pub fn voltar(&self) {
         let Some(f) = self.tras.borrow_mut().pop() else { return };
@@ -165,6 +193,10 @@ impl Painel {
             l.sel.select_all();
         }
     }
+    pub fn nova_ordem(&self) {
+        // Nos Detalhes, o título da coluna também mostra a ordem.
+        if self.modo() == (Modo::Tradicional, Exibicao::Detalhes) { self.montar() } else { self.refazer() }
+    }
     pub fn refazer(&self) {
         let v = self.listas.borrow().clone();
         v.iter().for_each(|l| l.refazer());
@@ -182,6 +214,7 @@ impl Painel {
         let Some(j) = self.janela() else { return };
         match a {
             [um] if um.pasta() => self.ir(&um.file),
+            [um] if um.mime() == "inode/directory" => self.ir(&um.file),
             v if v.len() > 12 => super::dialogos::aviso("Muitos itens de uma vez", "Escolha até 12 itens para abrir juntos."),
             v => {
                 for x in v {
@@ -199,6 +232,12 @@ impl Painel {
         drop(self.listas.take());
         drop(self.colunas.take());
         let local = self.local();
+        if e_pagina(&local) {
+            if let Some(j) = self.janela() {
+                self.corpo.append(&lugares::pagina(&self.rc(), &j));
+            }
+            return self.avisar();
+        }
         match self.modo().0 {
             Modo::Colunas => self.montar_colunas(&local),
             Modo::Tradicional => {
@@ -303,9 +342,35 @@ impl Painel {
             }
         });
         o.add_controller(g);
-        let t = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
+        // Dois cliques no vazio sobem uma pasta, se a pessoa quiser.
+        let g = gtk::GestureClick::new();
+        let p = self.eu.borrow().clone();
+        g.connect_released(move |_, n, _, _| if n == 2 && cfg(|c| c.duplo_sobe) { if let Some(p) = p.upgrade() { p.subir() } });
+        o.add_controller(g);
+        let t = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE | gdk::DragAction::LINK);
+        // Perto da borda, a lista rola sozinha durante o arrasto.
+        let (r1, andar) = (r.downgrade(), Rc::new(Cell::new(0.0f64)));
+        let a1 = andar.clone();
+        t.connect_motion(move |t, _, y| {
+            let Some(r) = r1.upgrade() else { return gdk::DragAction::empty() };
+            let alto = r.height() as f64;
+            let v = if y < 44.0 { y - 44.0 } else if y > alto - 44.0 { y - alto + 44.0 } else { 0.0 };
+            if a1.replace(v) == 0.0 && v != 0.0 {
+                let (a, r) = (a1.clone(), r.downgrade());
+                glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+                    let Some(r) = r.upgrade().filter(|_| a.get() != 0.0) else { return glib::ControlFlow::Break };
+                    let v = r.vadjustment();
+                    v.set_value(v.value() + a.get() * 0.45);
+                    glib::ControlFlow::Continue
+                });
+            }
+            menu::gesto(t)
+        });
+        let a1 = andar.clone();
+        t.connect_leave(move |_| a1.set(0.0));
         let (l1, w) = (Rc::downgrade(l), o.downgrade());
         t.connect_drop(move |_, v, x, y| {
+            andar.set(0.0);
             let (Some(l), Some(w), Ok(f)) = (l1.upgrade(), w.upgrade(), v.get::<gdk::FileList>()) else { return false };
             if na_lixeira(&l.local) {
                 return false;
@@ -339,14 +404,24 @@ impl Painel {
             cols.push(("Tamanho", Some(Ordem::Tamanho), Some(Box::new(|a: &Arq| if a.pasta() { "—".into() } else { tamanho(a.tamanho()) }))));
             cols.push(("Tipo", Some(Ordem::Tipo), Some(Box::new(|a: &Arq| tipo(&a.mime(), a.pasta())))));
             cols.push(("Modificado", Some(Ordem::Data), Some(Box::new(|a: &Arq| data(a.modificado())))));
-            let atual = cfg(|c| (c.ordem, c.inverso));
+            if cfg(|c| c.col_criado) {
+                cols.push(("Criado", Some(Ordem::Criacao), Some(Box::new(|a: &Arq| match a.info.attribute_uint64("time::created") { 0 => "—".into(), t => data(t as i64) }))));
+            }
+            if cfg(|c| c.col_permissoes) {
+                cols.push(("Permissões", Some(Ordem::Permissoes), Some(Box::new(|a: &Arq| permissoes(a.info.attribute_uint32("unix::mode"))))));
+            }
+            if cfg(|c| c.col_dono) {
+                cols.push(("Dono", Some(Ordem::Dono), Some(Box::new(|a: &Arq| a.caminho().filter(|_| a.file.is_native()).and_then(|p| std::fs::symlink_metadata(p).ok()).map(|m| super::dialogos::dono(std::os::unix::fs::MetadataExt::uid(&m))).unwrap_or_default()))));
+            }
+            let uri = l.local.uri();
+            let atual = ordem_de(&uri);
             let mut marcada = None;
             let guia: Rc<RefCell<Vec<(gtk::ColumnViewColumn, Ordem)>>> = Default::default();
             for (t, o, f) in cols {
-                let fab = match f { None => celula(l, Forma::Linha, self.ouvinte()), Some(f) => celula_texto(f) };
+                let fab = match f { None => celula(l, Forma::Linha, self.ouvinte()), Some(f) => celula_texto(l, self.ouvinte(), f) };
                 let c = gtk::ColumnViewColumn::new(Some(&t.to_uppercase()), Some(fab));
                 c.set_resizable(true);
-                match t { "Nome" => c.set_expand(true), "Pasta" => c.set_fixed_width(220), "Tipo" => c.set_fixed_width(190), "Modificado" => c.set_fixed_width(160), _ => c.set_fixed_width(110) }
+                match t { "Nome" => c.set_expand(true), "Pasta" => c.set_fixed_width(220), "Tipo" => c.set_fixed_width(190), "Modificado" | "Criado" => c.set_fixed_width(160), _ => c.set_fixed_width(110) }
                 if let Some(o) = o {
                     c.set_sorter(Some(&gtk::CustomSorter::new(|_, _| gtk::Ordering::Equal)));
                     if o == atual.0 {
@@ -363,8 +438,8 @@ impl Painel {
                 s.connect_changed(move |s, _| {
                     let Some(o) = s.primary_sort_column().and_then(|c| guia.borrow().iter().find(|g| g.0 == c).map(|g| g.1)) else { return };
                     let inv = s.primary_sort_order() == gtk::SortType::Descending;
-                    if cfg(|c| (c.ordem, c.inverso)) != (o, inv) {
-                        mudar(|c| (c.ordem, c.inverso) = (o, inv));
+                    if ordem_de(&uri) != (o, inv) {
+                        ordenar(&uri, o, inv);
                         super::reordenar();
                     }
                 });
@@ -542,6 +617,7 @@ impl Painel {
                     Ok(c) => {
                         let f = gio::File::for_path(c);
                         if let Ok(i) = f.query_info(ATRIBUTOS, gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS, gio::Cancellable::NONE) {
+                            i.set_icon(&icone_de(&i.content_type().unwrap_or_default(), &f, i.file_type() == gio::FileType::Directory));
                             i.set_attribute_object("standard::file", &f);
                             m.append(&i);
                         }
@@ -554,4 +630,9 @@ impl Painel {
         });
         self.avisar();
     }
+}
+
+/// rwxr-xr-x
+fn permissoes(m: u32) -> String {
+    (0..9).map(|k| if m & (0o400 >> k) != 0 { ['r', 'w', 'x'][k % 3] } else { '-' }).collect()
 }

@@ -1,10 +1,11 @@
-//! Lateral: locais, fixados e dispositivos.
+//! Lateral: locais, favoritos, discos e rede.
 use super::comum::*;
-use super::config::{cfg, mudar};
-use super::{dialogos, menu, Janela};
+use super::config::cfg;
+use super::{dialogos, discos, marcas, menu, operacoes, Janela};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 pub struct Lateral {
@@ -12,7 +13,61 @@ pub struct Lateral {
     corpo: gtk::Box,
     botoes: RefCell<Vec<(gio::File, gtk::Button)>>,
     monitor: gio::VolumeMonitor,
-    ligado: std::cell::Cell<bool>,
+    ligado: Cell<bool>,
+}
+
+/// A cópia em andamento, no pé da lateral: continua à vista com a janela dela fechada.
+pub struct Copia {
+    pub raiz: gtk::Box,
+    titulo: gtk::Label,
+    pct: gtk::Label,
+    barra: gtk::ProgressBar,
+    detalhe: gtk::Label,
+    pausa: gtk::Button,
+}
+impl Copia {
+    pub fn nova() -> Copia {
+        let raiz = caixa(gtk::Orientation::Vertical, 5, "copia");
+        raiz.set_visible(false);
+        let topo = caixa(gtk::Orientation::Horizontal, 6, "");
+        let (titulo, pct, detalhe) = (rotulo("", "forte"), rotulo("", "suave"), rotulo("", "suave"));
+        titulo.set_hexpand(true);
+        titulo.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        detalhe.set_hexpand(true);
+        detalhe.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        topo.append(&titulo);
+        topo.append(&pct);
+        let barra = gtk::ProgressBar::new();
+        let pe = caixa(gtk::Orientation::Horizontal, 2, "");
+        let pausa = botao("media-playback-pause", "Pausar", |_| operacoes::pausar_ou_seguir());
+        pe.append(&detalhe);
+        pe.append(&pausa);
+        pe.append(&botao("view-list-details", "Ver detalhes e cancelar", |_| operacoes::mostrar()));
+        for w in [topo.upcast_ref::<gtk::Widget>(), barra.upcast_ref(), pe.upcast_ref()] {
+            raiz.append(w);
+        }
+        let g = gtk::GestureClick::new();
+        g.connect_released(|_, _, _, _| operacoes::mostrar());
+        raiz.add_controller(g);
+        Copia { raiz, titulo, pct, barra, detalhe, pausa }
+    }
+    pub fn mostrar(&self, a: Option<&operacoes::Agora>) {
+        self.raiz.set_visible(a.is_some());
+        let Some(a) = a else { return };
+        self.titulo.set_label(&a.titulo);
+        self.pct.set_label(&format!("{:.0}%", a.parte * 100.0));
+        self.barra.set_fraction(a.parte);
+        // Na lateral estreita cabe o que mais importa: quanto falta.
+        let falta = a.detalhe.rsplit(" · ").next().unwrap_or_default();
+        self.detalhe.set_label(&match (a.pausado, a.fila) { (true, _) => "Em pausa".to_string(), (_, 0) => falta.to_string(), (_, n) => format!("{falta} · mais {n} na fila") });
+        self.raiz.set_tooltip_text(Some(&format!("{}\n{}", a.titulo, a.detalhe)));
+        let ic = if a.pausado { "media-playback-start" } else { "media-playback-pause" };
+        if self.pausa.widget_name() != ic {
+            self.pausa.set_widget_name(ic);
+            self.pausa.set_child(Some(&simbolo(ic)));
+            self.pausa.set_tooltip_text(Some(if a.pausado { "Continuar" } else { "Pausar" }));
+        }
+    }
 }
 
 /// (livre, total) do disco onde a pasta está.
@@ -24,129 +79,302 @@ pub fn livre(f: &gio::File) -> Option<(u64, u64)> {
     Some((s.f_bavail * s.f_frsize, s.f_blocks * s.f_frsize))
 }
 
-impl Lateral {
-    pub fn nova() -> Self {
-        let corpo = caixa(gtk::Orientation::Vertical, 0, "");
-        let raiz = gtk::ScrolledWindow::builder().child(&corpo).hscrollbar_policy(gtk::PolicyType::Never).hexpand(false).width_request(216).build();
-        raiz.add_css_class("lateral");
-        Lateral { raiz, corpo, botoes: Default::default(), monitor: gio::VolumeMonitor::get(), ligado: Default::default() }
+/// Um disco, celular ou servidor, conectado ou não.
+pub struct Aparelho {
+    pub nome: String,
+    pub icone: &'static str,
+    pub file: Option<gio::File>,
+    mount: Option<gio::Mount>,
+    volume: Option<gio::Volume>,
+}
+impl Aparelho {
+    fn dev(&self) -> Option<String> {
+        self.volume.clone().or_else(|| self.mount.as_ref().and_then(|m| m.volume())).and_then(|v| v.identifier("unix-device")).map(|s| s.to_string())
     }
-
-    fn botao(&self, j: &Rc<Janela>, ic: &str, nome: &str, f: &gio::File) -> (gtk::Button, gtk::Box) {
-        let b = gtk::Button::new();
-        b.add_css_class("loc");
-        let l = caixa(gtk::Orientation::Horizontal, 10, "");
-        l.append(&simbolo(ic));
-        let t = rotulo(nome, "");
-        t.set_hexpand(true);
-        t.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        t.set_max_width_chars(17);
-        l.append(&t);
-        b.set_child(Some(&l));
-        b.set_tooltip_text(Some(&f.parse_name()));
-        let (j1, f1) = (Rc::downgrade(j), f.clone());
-        b.connect_clicked(move |_| if let Some(j) = j1.upgrade() { j.painel().ir(&f1) });
-        let g = gtk::GestureClick::builder().button(2).build();
-        let (j1, f1) = (Rc::downgrade(j), f.clone());
-        g.connect_released(move |_, _, _, _| if let Some(j) = j1.upgrade() { j.nova_aba(&f1) });
-        b.add_controller(g);
-        if !na_lixeira(f) {
-            let t = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
-            let (f1, b1) = (f.clone(), b.downgrade());
-            t.connect_drop(move |_, v, x, y| {
-                let (Some(b), Ok(l)) = (b1.upgrade(), v.get::<gdk::FileList>()) else { return false };
-                menu::soltar(&f1, l.files(), b.upcast_ref(), x, y);
-                true
-            });
-            b.add_controller(t);
-        }
-        self.corpo.append(&b);
-        self.botoes.borrow_mut().push((f.clone(), b.clone()));
-        (b, l)
+    fn solta(&self) -> Option<gio::Mount> {
+        self.mount.clone().filter(|m| m.can_unmount() || m.can_eject())
     }
+}
 
-    pub fn refazer(&self, j: &Rc<Janela>) {
-        if !self.ligado.replace(true) {
-            let avisa = || glib::idle_add_local_once(super::refazer_laterais);
-            self.monitor.connect_mount_added(move |_, _| { avisa(); });
-            self.monitor.connect_mount_removed(move |_, _| { avisa(); });
-            self.monitor.connect_volume_added(move |_, _| { avisa(); });
-            self.monitor.connect_volume_removed(move |_, _| { avisa(); });
+pub fn discos() -> Vec<Aparelho> {
+    let mon = gio::VolumeMonitor::get();
+    let mut v = vec![Aparelho { nome: "Sistema".into(), icone: "drive-harddisk", file: Some(gio::File::for_path("/")), mount: None, volume: None }];
+    for m in mon.mounts().into_iter().filter(|m| !m.is_shadowed()) {
+        let f = m.default_location();
+        if f.path().is_some_and(|p| p.as_os_str() == "/" || p.starts_with("/boot")) {
+            continue;
         }
-        limpar(&self.corpo);
-        self.botoes.borrow_mut().clear();
-        self.corpo.append(&rotulo("LOCAIS", "rot"));
-        let casa = glib::home_dir();
-        self.botao(j, "user-home", "Início", &gio::File::for_path(&casa));
-        use glib::UserDirectory as U;
-        for (d, ic) in [(U::Desktop, "user-desktop"), (U::Documents, "folder-documents"), (U::Downloads, "folder-download"), (U::Pictures, "folder-pictures"), (U::Music, "folder-music"), (U::Videos, "folder-videos")] {
-            if let Some(p) = glib::user_special_dir(d).filter(|p| *p != casa && p.is_dir()) {
-                let f = gio::File::for_path(p);
-                self.botao(j, ic, &nome_do_local(&f), &f);
-            }
+        let e = f.uri_scheme().unwrap_or_default();
+        let icone = if ["smb", "sftp", "ftp", "ftps", "dav", "davs", "network", "nfs"].contains(&e.as_str()) { "network-server" } else if !f.is_native() { "smartphone" }
+            else if m.drive().is_some_and(|d| d.is_removable() || d.is_media_removable()) { "drive-removable-media-usb" } else { "drive-harddisk" };
+        v.push(Aparelho { nome: limpo(&m.name()), icone, file: Some(f), mount: Some(m), volume: None });
+    }
+    for x in mon.volumes().into_iter().filter(|v| v.get_mount().is_none() && v.can_mount()) {
+        let tira = x.drive().is_some_and(|d| d.is_removable() || d.is_media_removable());
+        v.push(Aparelho { nome: limpo(&x.name()), icone: if tira { "drive-removable-media-usb" } else { "drive-harddisk" }, file: None, mount: None, volume: Some(x) });
+    }
+    v
+}
+
+/// Clique abre (conectando antes, se preciso) e botão direito mostra as opções do disco.
+pub fn ligar_disco(b: &gtk::Button, a: &Aparelho, j: &Rc<Janela>) {
+    let j1 = Rc::downgrade(j);
+    match (&a.file, a.volume.clone()) {
+        (Some(f), _) => {
+            let f = f.clone();
+            b.connect_clicked(move |_| if let Some(j) = j1.upgrade() { j.painel().ir(&f) });
         }
-        self.botao(j, "user-trash", "Lixeira", &gio::File::for_uri("trash:///"));
-        let fix = cfg(|c| c.fixados.clone());
-        if !fix.is_empty() {
-            self.corpo.append(&rotulo("FIXADOS", "rot"));
-        }
-        for u in fix {
-            let f = gio::File::for_uri(&u);
-            let (b, _) = self.botao(j, "folder", &nome_do_local(&f), &f);
-            let g = gtk::GestureClick::builder().button(3).build();
-            let b1 = b.downgrade();
-            g.connect_pressed(move |_, _, x, y| {
-                let Some(b) = b1.upgrade() else { return };
-                let m = menu::Menu::novo();
-                let u = u.clone();
-                m.item("pin", "Tirar da lateral", "", move || { mudar(|c| c.fixados.retain(|x| *x != u)); super::refazer_laterais() });
-                m.abrir(b.upcast_ref(), x, y);
-            });
-            b.add_controller(g);
-        }
-        self.corpo.append(&rotulo("DISPOSITIVOS", "rot"));
-        self.disco(j, "drive-harddisk", "Sistema", &gio::File::for_path("/"), None);
-        for m in self.monitor.mounts().into_iter().filter(|m| !m.is_shadowed()) {
-            let f = m.default_location();
-            if f.path().is_some_and(|p| p.as_os_str() == "/" || p.starts_with("/boot")) {
-                continue;
-            }
-            let ic = if !f.is_native() { "smartphone" } else if m.drive().is_some_and(|d| d.is_removable() || d.is_media_removable()) { "drive-removable-media-usb" } else { "drive-harddisk" };
-            self.disco(j, ic, &m.name(), &f, Some(m.clone()));
-        }
-        for v in self.monitor.volumes().into_iter().filter(|v| v.get_mount().is_none() && v.can_mount()) {
-            let b = gtk::Button::new();
-            b.add_css_class("loc");
-            let l = caixa(gtk::Orientation::Horizontal, 10, "");
-            l.append(&simbolo("drive-harddisk"));
-            let t = rotulo(&v.name(), "fraco");
-            t.set_hexpand(true);
-            t.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            t.set_max_width_chars(17);
-            l.append(&t);
-            b.set_child(Some(&l));
-            b.set_tooltip_text(Some("Clique para conectar"));
-            let j1 = Rc::downgrade(j);
+        (None, Some(v)) => {
             b.connect_clicked(move |b| {
                 let Some(j) = j1.upgrade() else { return };
                 b.set_sensitive(false);
-                let op = gtk::MountOperation::new(Some(&j.win));
+                let (op, _) = dialogos::acesso(j.win.upcast_ref(), &v.name(), false);
                 let (v1, b, j1) = (v.clone(), b.clone(), j1.clone());
                 v.mount(gio::MountMountFlags::NONE, Some(&op), gio::Cancellable::NONE, move |r| {
                     b.set_sensitive(true);
                     match r {
                         Ok(()) => if let (Some(j), Some(m)) = (j1.upgrade(), v1.get_mount()) { j.painel().ir(&m.default_location()) },
+                        Err(e) if e.matches(gio::IOErrorEnum::FailedHandled) => {}
                         Err(e) => dialogos::aviso("Não consegui conectar o disco", e.message()),
                     }
                 });
             });
-            self.corpo.append(&b);
         }
+        _ => {}
+    }
+    let g = gtk::GestureClick::builder().button(3).build();
+    let (j1, dev, m, local) = (Rc::downgrade(j), a.dev(), a.solta(), a.file.as_ref().filter(|f| f.is_native()).and_then(|f| f.path()));
+    g.connect_pressed(move |g, _, x, y| {
+        g.set_state(gtk::EventSequenceState::Claimed);
+        if let (Some(j), Some(w)) = (j1.upgrade(), g.widget()) {
+            discos::menu(&j, local.clone(), dev.clone(), m.clone(), w, x, y);
+        }
+    });
+    b.add_controller(g);
+}
+
+impl Lateral {
+    pub fn nova() -> Self {
+        let corpo = caixa(gtk::Orientation::Vertical, 0, "");
+        let raiz = gtk::ScrolledWindow::builder().child(&corpo).hscrollbar_policy(gtk::PolicyType::Never).hexpand(false).width_request(150).build();
+        raiz.add_css_class("lateral");
+        Lateral { raiz, corpo, botoes: Default::default(), monitor: gio::VolumeMonitor::get(), ligado: Default::default() }
+    }
+
+    fn linha(&self, ic: &gtk::Image, nome: &str, dica: &str) -> (gtk::Button, gtk::Box) {
+        let b = gtk::Button::new();
+        b.add_css_class("loc");
+        let l = caixa(gtk::Orientation::Horizontal, 10, "");
+        l.append(ic);
+        let t = rotulo(nome, "");
+        t.set_hexpand(true);
+        t.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        t.set_width_chars(6);
+        l.append(&t);
+        b.set_child(Some(&l));
+        b.set_tooltip_text(Some(dica));
+        self.corpo.append(&b);
+        (b, l)
+    }
+
+    fn botao(&self, j: &Rc<Janela>, ic: &gtk::Image, nome: &str, f: &gio::File) -> (gtk::Button, gtk::Box) {
+        let (b, l) = self.linha(ic, nome, &limpo(&f.parse_name()));
+        self.receber(j, &b, f);
+        self.botoes.borrow_mut().push((f.clone(), b.clone()));
+        (b, l)
+    }
+
+    /// Botão do meio abre em aba; soltar arquivos leva para a pasta.
+    fn receber(&self, j: &Rc<Janela>, b: &gtk::Button, f: &gio::File) {
+        let g = gtk::GestureClick::builder().button(2).build();
+        let (j1, f1) = (Rc::downgrade(j), f.clone());
+        g.connect_released(move |_, _, _, _| if let Some(j) = j1.upgrade() { j.nova_aba(&f1) });
+        b.add_controller(g);
+        if !e_pagina(f) {
+            alvo(b, j, f, None);
+        }
+    }
+
+    fn abre(&self, j: &Rc<Janela>, b: &gtk::Button, f: &gio::File) {
+        let (j1, f1) = (Rc::downgrade(j), f.clone());
+        b.connect_clicked(move |_| if let Some(j) = j1.upgrade() { j.painel().ir(&f1) });
+    }
+
+    pub fn refazer(&self, j: &Rc<Janela>) {
+        if !self.ligado.replace(true) {
+            let avisa = || {
+                externos();
+                glib::idle_add_local_once(|| { super::refazer_laterais(); super::paginas() });
+            };
+            externos();
+            self.monitor.connect_mount_added(move |_, _| avisa());
+            self.monitor.connect_mount_removed(move |_, _| avisa());
+            self.monitor.connect_volume_added(move |_, _| avisa());
+            self.monitor.connect_volume_removed(move |_, _| avisa());
+            self.fixar(j);
+        }
+        limpar(&self.corpo);
+        self.botoes.borrow_mut().clear();
+        self.corpo.append(&rotulo("LOCAIS", "rot"));
+        let casa = glib::home_dir();
+        let mut v = vec![("user-home", "Início".to_string(), gio::File::for_path(&casa)), ("computador", "Meu computador".into(), gio::File::for_uri(COMPUTADOR))];
+        use glib::UserDirectory as U;
+        for (d, ic) in [(U::Desktop, "user-desktop"), (U::Documents, "folder-documents"), (U::Downloads, "folder-download"), (U::Pictures, "folder-pictures"), (U::Music, "folder-music"), (U::Videos, "folder-videos")] {
+            if let Some(p) = glib::user_special_dir(d).filter(|p| *p != casa && p.is_dir()) {
+                let f = gio::File::for_path(p);
+                v.push((ic, nome_do_local(&f), f));
+            }
+        }
+        v.push(("user-trash", "Lixeira".into(), gio::File::for_uri("trash:///")));
+        for (ic, n, f) in v {
+            let (b, _) = self.botao(j, &simbolo(ic), &n, &f);
+            self.abre(j, &b, &f);
+        }
+        let fix = cfg(|c| c.fixados.clone());
+        let t = rotulo("FAVORITOS", "rot favs");
+        self.corpo.append(&t);
+        if fix.is_empty() {
+            let l = rotulo("Arraste pastas para cá", "fraco favs dica");
+            self.corpo.append(&l);
+        }
+        for (k, u) in fix.iter().enumerate() {
+            self.favorito(j, k, &gio::File::for_uri(u));
+        }
+        self.corpo.append(&rotulo("DISPOSITIVOS", "rot"));
+        for a in discos() {
+            self.disco(j, &a);
+        }
+        let f = gio::File::for_uri(REDE);
+        let (b, _) = self.botao(j, &simbolo("network-server"), "Dispositivos na rede", &f);
+        b.set_tooltip_text(Some("Pastas compartilhadas e servidores remotos"));
+        self.abre(j, &b, &f);
         self.marcar(&j.painel().local());
     }
 
-    fn disco(&self, j: &Rc<Janela>, ic: &str, nome: &str, f: &gio::File, m: Option<gio::Mount>) {
-        let (b, l) = self.botao(j, ic, nome, f);
+    fn favorito(&self, j: &Rc<Janela>, k: usize, f: &gio::File) {
+        // O tipo vem do nome: conferir um servidor desligado travaria a janela.
+        let arq = f.is_native().then(|| Arq::ler(f)).flatten();
+        let pasta = arq.as_ref().is_none_or(|a| a.pasta());
+        let ic = match arq.as_ref().and_then(marcas::cor_de) {
+            Some(_) => { let i = simbolo("folder"); i.add_css_class("colorida"); i }
+            None => simbolo(if pasta { "folder" } else { "document-new" }),
+        };
+        let (b, l) = self.botao(j, &ic, &nome_do_local(f), f);
+        b.add_css_class("favs");
+        if let Some(c) = arq.as_ref().and_then(marcas::cor_de) {
+            l.append(&marcas::bolinha(c, 11));
+        }
+        if f.is_native() && arq.is_none() {
+            b.add_css_class("cortado");
+        }
+        let (j1, f1) = (Rc::downgrade(j), f.clone());
+        b.connect_clicked(move |_| {
+            let Some(j) = j1.upgrade() else { return };
+            match (pasta, Arq::ler(&f1).filter(|_| f1.is_native())) { (false, Some(a)) => j.painel().abrir(&[a]), _ => j.painel().ir(&f1) }
+        });
+        let g = gtk::GestureClick::builder().button(3).build();
+        let (j1, f1) = (Rc::downgrade(j), f.clone());
+        g.connect_pressed(move |g, _, x, y| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            let (Some(b), Some(j)) = (g.widget(), j1.upgrade()) else { return };
+            let m = menu::Menu::novo();
+            let f = f1.clone();
+            if pasta { m.item("tab-new", "Abrir em nova aba", "", move || j.nova_aba(&f)); }
+            let f = f1.clone();
+            m.item("go-up", "Subir", "", move || marcas::favoritar(std::slice::from_ref(&f), Some(k.saturating_sub(1)))).set_sensitive(k > 0);
+            let f = f1.clone();
+            m.item("go-down", "Descer", "", move || marcas::favoritar(std::slice::from_ref(&f), Some(k + 2))).set_sensitive(k + 1 < cfg(|c| c.fixados.len()));
+            m.risco();
+            let f = f1.clone();
+            m.item("estrela", "Tirar dos favoritos", "", move || marcas::desfavoritar(std::slice::from_ref(&f)));
+            m.abrir(&b, x, y);
+        });
+        b.add_controller(g);
+        // Arrastar muda a ordem. O botão engole o arrasto se o gesto não vier antes dele.
+        let d = gtk::DragSource::builder().actions(gdk::DragAction::COPY | gdk::DragAction::MOVE | gdk::DragAction::LINK).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let f1 = f.clone();
+        d.connect_prepare(move |_, _, _| Some(gdk::ContentProvider::for_value(&gdk::FileList::from_array(std::slice::from_ref(&f1)).to_value())));
+        let nome = nome_do_local(f);
+        d.connect_drag_begin(move |_, s| {
+            let l = caixa(gtk::Orientation::Horizontal, 8, "gf-mao cartao-mao");
+            l.append(&simbolo("folder"));
+            l.append(&rotulo(&nome, ""));
+            gtk::DragIcon::for_drag(s).set_child(Some(&l));
+        });
+        b.add_controller(d);
+    }
+
+    /// Área dos favoritos: mostra uma linha onde a pasta vai entrar e fixa ali ao soltar.
+    fn fixar(&self, j: &Rc<Janela>) {
+        let t = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE | gdk::DragAction::LINK);
+        t.set_preload(true);
+        t.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let c = self.corpo.downgrade();
+        // Entre dois favoritos entra na lista; no meio de um, os arquivos vão para dentro dele.
+        let lugar = Rc::new(move |y: f64, pastas: bool| -> Option<(usize, gtk::Widget, bool)> {
+            let c = c.upgrade()?;
+            let (mut k, mut w, mut ultimo) = (0, c.first_child(), None);
+            while let Some(x) = w {
+                w = x.next_sibling();
+                if !x.has_css_class("favs") { continue }
+                let r = x.compute_bounds(&c)?;
+                let (topo, alto) = (r.y() as f64, r.height() as f64);
+                let botao = x.is::<gtk::Button>();
+                if y >= topo && y < topo + alto {
+                    if !botao { return pastas.then_some((0, x, true)) }
+                    let borda = alto * 0.3;
+                    return if !pastas { None } else if y < topo + borda { Some((k, x, false)) } else if y > topo + alto - borda { Some((k + 1, x, true)) } else { None };
+                }
+                if botao { k += 1 }
+                ultimo = Some((x, topo + alto));
+            }
+            // Uma folga abaixo do último também vale.
+            ultimo.filter(|(_, fim)| pastas && y >= *fim && y < fim + 12.0).map(|(x, _)| (k, x, true))
+        });
+        let c = self.corpo.downgrade();
+        let apagar = Rc::new(move || {
+            let mut w = c.upgrade().and_then(|c| c.first_child());
+            while let Some(x) = w {
+                x.remove_css_class("antes-de");
+                x.remove_css_class("depois-de");
+                w = x.next_sibling();
+            }
+        });
+        let pastas = |t: &gtk::DropTarget| t.value().and_then(|v| v.get::<gdk::FileList>().ok()).is_none_or(|l| l.files().iter().any(|f| f.path().is_none_or(|p| p.is_dir()) || marcas::favorito(f)));
+        let (l1, a1) = (lugar.clone(), apagar.clone());
+        t.connect_motion(move |t, _, y| {
+            a1();
+            match l1(y, pastas(t)) {
+                Some((_, w, depois)) => { w.add_css_class(if depois { "depois-de" } else { "antes-de" }); menu::gesto(t) }
+                None => gdk::DragAction::empty(),
+            }
+        });
+        let a1 = apagar.clone();
+        t.connect_leave(move |_| a1());
+        let j1 = Rc::downgrade(j);
+        t.connect_drop(move |t, v, _, y| {
+            apagar();
+            let Some((k, _, _)) = lugar(y, pastas(t)) else { return false };
+            let Ok(l) = v.get::<gdk::FileList>() else { return false };
+            let v: Vec<_> = l.files().into_iter().filter(|f| f.path().is_none_or(|p| p.is_dir()) || marcas::favorito(f)).collect();
+            if v.is_empty() || j1.upgrade().is_none() { return false }
+            // Depois do arrasto terminar: refazer a lista agora mataria o botão de onde ele saiu.
+            glib::timeout_add_local_once(std::time::Duration::from_millis(80), move || marcas::favoritar(&v, Some(k)));
+            true
+        });
+        self.corpo.add_controller(t);
+    }
+
+    fn disco(&self, j: &Rc<Janela>, a: &Aparelho) {
+        let dica = a.file.as_ref().map(|f| limpo(&f.parse_name())).unwrap_or("Clique para conectar".into());
+        let (b, l) = self.linha(&simbolo(a.icone), &a.nome, &dica);
+        ligar_disco(&b, a, j);
+        let Some(f) = &a.file else {
+            if let Some(t) = l.last_child() { t.add_css_class("fraco") }
+            return;
+        };
+        self.receber(j, &b, f);
+        self.botoes.borrow_mut().push((f.clone(), b.clone()));
         b.add_css_class("dev");
         let t = l.last_child().unwrap();
         l.remove(&t);
@@ -161,33 +389,62 @@ impl Lateral {
                 e.remove_offset_value(Some(x));
             }
             v.append(&e);
-            b.set_tooltip_text(Some(&format!("{}\n{} livres de {}", f.parse_name(), tamanho(livre), tamanho(total))));
+            b.set_tooltip_text(Some(&format!("{dica}\n{} livres de {}", tamanho(livre), tamanho(total))));
         }
         l.append(&v);
-        let Some(m) = m.filter(|m| m.can_unmount() || m.can_eject()) else { return };
-        let j1 = Rc::downgrade(j);
-        let nome = nome.to_string();
-        let x = botao("media-eject", "Desconectar com segurança", move |_| {
-            let Some(j) = j1.upgrade() else { return };
-            if super::operacoes::ocupado() {
-                return dialogos::aviso("Espere a operação terminar", "Há arquivos sendo gravados. Desconecte o disco quando a fila acabar.");
-            }
-            let raiz = m.root();
-            super::cada_painel(|p| if p.local().has_prefix(&raiz) || p.local().equal(&raiz) { p.ir(&gio::File::for_path(glib::home_dir())) });
-            let op = gtk::MountOperation::new(Some(&j.win));
-            let n = nome.clone();
-            let fim = move |r: Result<(), glib::Error>| match r {
-                Ok(()) => super::recado(&format!("Pode tirar “{n}” com segurança.")),
-                Err(e) if e.matches(gio::IOErrorEnum::FailedHandled) => {}
-                Err(e) => dialogos::aviso("O disco ainda está em uso", e.message()),
-            };
-            if m.can_eject() { m.eject_with_operation(gio::MountUnmountFlags::NONE, Some(&op), gio::Cancellable::NONE, fim) } else { m.unmount_with_operation(gio::MountUnmountFlags::NONE, Some(&op), gio::Cancellable::NONE, fim) }
-        });
-        l.append(&x);
+        if let Some(m) = a.solta() {
+            let j1 = Rc::downgrade(j);
+            l.append(&botao("media-eject", "Desconectar com segurança", move |_| if let Some(j) = j1.upgrade() { discos::soltar(&j, &m) }));
+        }
     }
 
     pub fn marcar(&self, local: &gio::File) {
-        // O local exato; se não houver, o fixado ou disco mais próximo não é marcado, para não enganar.
+        // O local exato; se não houver, o favorito ou disco mais próximo não é marcado, para não enganar.
         self.botoes.borrow().iter().for_each(|(f, b)| if f.equal(local) { b.add_css_class("on") } else { b.remove_css_class("on") });
     }
+}
+
+/// Guarda quais lugares não podem deixar miniaturas no disco do sistema.
+fn externos() {
+    let v: Vec<PathBuf> = gio::VolumeMonitor::get().mounts().into_iter().filter_map(|m| {
+        let fora = m.drive().is_none_or(|d| d.is_removable() || d.is_media_removable()) || m.volume().and_then(|v| v.identifier("unix-device")).is_some_and(|d| d.starts_with("/dev/dm-") || d.starts_with("/dev/mapper"));
+        m.default_location().path().filter(|_| fora)
+    }).filter(|p| p.as_os_str() != "/" && !p.starts_with("/home") && !glib::home_dir().starts_with(p)).collect();
+    super::isolado::sem_rastro(v);
+}
+
+/// Faz de um botão um lugar onde se solta arquivos. Parado em cima, `entrar` abre o lugar.
+pub fn alvo(b: &impl IsA<gtk::Widget>, j: &Rc<Janela>, f: &gio::File, entrar: Option<Rc<dyn Fn()>>) {
+    let t = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE | gdk::DragAction::LINK);
+    t.set_preload(true);
+    let vez = Rc::new(Cell::new(0u32));
+    let (v1, j1, f1) = (vez.clone(), Rc::downgrade(j), f.clone());
+    t.connect_enter(move |t, _, _| {
+        if let Some(w) = t.widget() { w.add_css_class("solta") }
+        let n = v1.get() + 1;
+        v1.set(n);
+        if cfg(|c| c.abrir_ao_passar) {
+            let (v, j, f, e, t) = (v1.clone(), j1.clone(), f1.clone(), entrar.clone(), t.downgrade());
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1100), move || if v.get() == n && t.upgrade().is_some_and(|t| t.current_drop().is_some() && t.widget().is_some_and(|w| !w.has_css_class("antes-de") && !w.has_css_class("depois-de"))) {
+                match (e, j.upgrade()) { (Some(e), _) => e(), (None, Some(j)) => j.painel().entrar(&f), _ => {} }
+            });
+        }
+        menu::gesto(t)
+    });
+    t.connect_motion(|t, _, _| menu::gesto(t));
+    let v1 = vez.clone();
+    t.connect_leave(move |t| { v1.set(v1.get() + 1); if let Some(w) = t.widget() { w.remove_css_class("solta") } });
+    let f = f.clone();
+    t.connect_drop(move |t, v, x, y| {
+        vez.set(vez.get() + 1);
+        let (Some(w), Ok(l)) = (t.widget(), v.get::<gdk::FileList>()) else { return false };
+        w.remove_css_class("solta");
+        if na_lixeira(&f) {
+            super::operacoes::por("Mandando para a lixeira".into(), super::operacoes::Trabalho::Lixeira(l.files()), None);
+        } else {
+            menu::soltar(&f, l.files(), &w, x, y);
+        }
+        true
+    });
+    b.add_controller(t);
 }

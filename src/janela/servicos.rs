@@ -1,6 +1,7 @@
 //! Ações que o Gurim já instala para o botão direito (converter, extrair, compactar…). São arquivos .desktop do
 //! sistema, em /usr/share/kio/servicemenus. Os da pasta pessoal ficam de fora: qualquer programa poderia plantar um.
-use super::comum::Arq;
+use super::comum::{do_sistema, lancar, Arq};
+use super::config::cfg;
 use super::dialogos;
 use super::menu::{icone, Menu};
 use gtk::{gio, glib};
@@ -40,6 +41,9 @@ fn ler(a: &[Arq]) -> Vec<Servico> {
         // Só o primeiro idioma: sem tradução vale o texto de origem, e não o inglês que vem no fim da lista do sistema.
         let idioma = glib::language_names().first().map(|s| s.to_string());
         let l = |g: &str, c: &str| k.locale_string(g, c, idioma.as_deref()).map(|s| s.to_string()).unwrap_or_default();
+        if cfg(|c| !c.menu_fora.is_empty() && c.menu_fora.iter().any(|n| p.file_name().is_some_and(|x| x == n.as_str()))) {
+            continue;
+        }
         if !a.iter().all(|a| serve(&s(g, "MimeType"), a)) {
             continue;
         }
@@ -62,12 +66,27 @@ fn ler(a: &[Arq]) -> Vec<Servico> {
 /// Monta a linha de comando sem passar por shell: nome de arquivo nunca vira comando.
 fn comando(exec: &str, a: &[Arq]) -> Option<Vec<std::ffi::OsString>> {
     let mut v = vec![];
-    for x in glib::shell_parse_argv(exec).ok()? {
+    let partes = glib::shell_parse_argv(exec).ok()?;
+    let interprete = partes.windows(2).any(|p| {
+        let n = std::path::Path::new(&p[0]).file_name().unwrap_or_default().to_string_lossy().into_owned();
+        (["sh", "bash", "dash", "zsh", "ksh", "fish", "perl", "ruby", "lua", "php", "awk", "gawk", "osascript", "node"].contains(&n.as_str()) || n.starts_with("python")) && p[1].to_string_lossy().starts_with('-')
+    }) || partes.iter().any(|x| x == "-c" || x == "eval");
+    let mut antes = String::new();
+    for x in partes {
+        // Logo depois de “-c” ou “-e”, o interpretador lê o texto como programa: o nome do arquivo não pode cair ali.
+        let veio = std::mem::replace(&mut antes, x.to_string_lossy().into_owned());
+        if interprete && antes.starts_with('%') && veio.starts_with('-') && !veio.starts_with("--") {
+            return None;
+        }
         let caminhos = || a.iter().filter_map(|a| a.caminho()).map(|c| c.into_os_string());
         match x.to_str() {
             Some("%F" | "%f") => v.extend(caminhos().take(if x == "%f" { 1 } else { usize::MAX })),
             Some("%U" | "%u") => v.extend(a.iter().take(if x == "%u" { 1 } else { usize::MAX }).map(|a| a.file.uri().to_string().into())),
             Some(t) if t.contains('%') => {
+                // Nome de arquivo dentro de um texto que vira código: um nome como `$(comando)` rodaria. Recusado.
+                if interprete || t.contains(['$', '`', ';', '|', '&']) {
+                    return None;
+                }
                 let c = caminhos().next()?.into_string().ok()?;
                 v.push(t.replace("%f", &c).replace("%F", &c).replace("%u", &a[0].file.uri()).replace("%U", &a[0].file.uri()).replace("%%", "%").into())
             }
@@ -78,12 +97,31 @@ fn comando(exec: &str, a: &[Arq]) -> Option<Vec<std::ffi::OsString>> {
 }
 
 fn rodar(exec: &str, a: &[Arq]) {
-    let Some(c) = comando(exec, a).filter(|c| !c.is_empty()) else { return };
-    let r = std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).spawn();
-    match r {
-        Ok(mut f) => drop(std::thread::spawn(move || f.wait())),
-        Err(e) => dialogos::aviso("A ação não abriu", &e.to_string()),
+    let Some(c) = comando(exec, a).filter(|c| !c.is_empty()) else {
+        return dialogos::aviso("Ação recusada", "Esta ação junta o nome do arquivo a um comando, e um nome malicioso poderia rodar programas. Por segurança, ela não abre aqui.");
+    };
+    // Nome sem caminho: só vale o programa do sistema, nunca um de mesmo nome na pasta pessoal.
+    let prog = std::path::Path::new(&c[0]);
+    let prog = if prog.is_absolute() { Some(prog.to_owned()) } else { do_sistema(&c[0].to_string_lossy()) };
+    let Some(prog) = prog else { return dialogos::aviso("A ação não abriu", &format!("O programa “{}” não está instalado.", c[0].to_string_lossy())) };
+    if let Err(e) = lancar(std::process::Command::new(prog).args(&c[1..])) {
+        dialogos::aviso("A ação não abriu", &e.to_string());
     }
+}
+
+/// Todos os menus de serviço instalados: arquivo e nome para mostrar nas Configurações.
+pub fn todos() -> Vec<(String, String)> {
+    let idioma = glib::language_names().first().map(|s| s.to_string());
+    let mut v: Vec<_> = std::fs::read_dir(PASTA).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "desktop")).filter_map(|e| {
+        let k = glib::KeyFile::new();
+        k.load_from_file(e.path(), glib::KeyFileFlags::NONE).ok()?;
+        let l = |g: &str, c: &str| k.locale_string(g, c, idioma.as_deref()).ok().map(|s| s.to_string()).filter(|s| !s.is_empty());
+        let acoes: Vec<_> = k.string("Desktop Entry", "Actions").ok()?.split(';').filter(|x| !x.is_empty()).filter_map(|x| l(&format!("Desktop Action {x}"), "Name")).collect();
+        let n = l("Desktop Entry", "X-KDE-Submenu").or_else(|| acoes.first().cloned())?;
+        Some((e.file_name().to_string_lossy().into_owned(), n))
+    }).collect();
+    v.sort_by_key(|x| x.1.to_lowercase());
+    v
 }
 
 pub fn por_no_menu(m: &Menu, a: &[Arq]) {
@@ -107,7 +145,27 @@ pub fn por_no_menu(m: &Menu, a: &[Arq]) {
         g.into_iter().for_each(|s| por(m, s));
     }
     if !o.is_empty() {
-        m.sub(icone("system-run"), "Outras ações", |x| o.into_iter().for_each(|s| por(x, s)));
+        m.sub(icone("system-run"), "Mais ações", |x| o.into_iter().for_each(|s| por(x, s)));
     }
     m.risco();
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn nome_nunca_vira_comando() {
+        let d = std::env::temp_dir().join(format!("gurim-files-serv-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("$(touch PWNED);`id`.txt");
+        std::fs::write(&f, "x").unwrap();
+        let a = [Arq::ler(&gio::File::for_path(&f)).unwrap()];
+        for x in ["sh -c 'cat %f'", "bash -c \"echo %F\"", "/bin/sh -ec 'ls \"%f\"'", "python3 -c 'print(\"%f\")'", "env X=1 perl -e '%f'", "konsole -e sh -c 'cd %f'", "x \"$(cat %f)\"", "sh -c %f", "bash -xc %F"] {
+            assert!(comando(x, &a).is_none(), "aceitou {x}");
+        }
+        assert_eq!(comando("sh -c 'cat \"$1\"' x %f", &a).unwrap().last().unwrap(), f.as_os_str());
+        assert_eq!(comando("prog --arq=%f", &a).unwrap()[1].to_str().unwrap(), format!("--arq={}", f.display()));
+        std::fs::remove_dir_all(d).unwrap();
+    }
 }

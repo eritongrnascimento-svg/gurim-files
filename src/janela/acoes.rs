@@ -49,7 +49,7 @@ pub fn pode_colar() -> bool {
 pub fn caminhos(f: &[gio::File]) -> Option<Vec<PathBuf>> {
     let v: Option<Vec<_>> = f.iter().map(|f| f.path()).collect();
     if v.is_none() {
-        dialogos::aviso("Ainda não disponível", "Esta versão beta não copia deste lugar. Use o Dolphin para isso.");
+        dialogos::aviso("Não dá para copiar daqui", "Este lugar não aparece como pasta no sistema, e sem isso a cópia não pode ser conferida. Em celulares e servidores, instale o pacote gvfs-fuse e entre de novo na sessão.");
     }
     v
 }
@@ -109,14 +109,30 @@ pub fn apagar(a: &[Arq], pai: &gtk::Window) {
 }
 
 /// Tipos que rodam alguma coisa ao abrir. Nunca abrem direto com dois cliques.
-fn programa(a: &Arq) -> bool {
+pub fn e_programa(a: &Arq) -> bool {
+    const TIPOS: [&str; 22] = ["application/x-msi", "application/x-ms-shortcut", "application/x-executable", "application/x-pie-executable", "application/x-sharedlib", "application/x-desktop",
+        "application/x-java-archive", "application/java-archive", "application/vnd.debian.binary-package", "application/x-rpm", "application/vnd.flatpak.ref", "application/vnd.flatpak", "application/vnd.flatpak.repo",
+        "application/x-run", "application/x-makeself", "application/x-bat", "application/x-ms-ne-executable", "application/vnd.snap", "application/x-java-jnlp-file", "application/hta", "text/x-ms-regedit", "application/x-powershell"];
+    const EXT: [&str; 25] = ["exe", "msi", "bat", "cmd", "com", "scr", "pif", "cpl", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "ps1", "reg", "lnk", "jar", "jnlp", "appimage", "run", "desktop", "deb", "flatpakref"];
     let m = a.mime();
-    ["application/x-ms-dos-executable", "application/vnd.microsoft.portable-executable", "application/x-msdownload", "application/x-msi", "application/x-ms-shortcut",
-        "application/x-executable", "application/x-pie-executable", "application/x-sharedlib", "application/vnd.appimage", "application/x-iso9660-appimage",
-        "application/x-desktop", "application/x-java-archive", "application/java-archive", "application/vnd.debian.binary-package", "application/vnd.flatpak.ref",
-        "application/x-run", "application/x-makeself"].contains(&m.as_str())
-        || (gio::content_type_can_be_executable(&m) && !m.starts_with("text/plain") && a.info.has_attribute("unix::mode") && a.info.attribute_uint32("unix::mode") & 0o111 != 0
-            && gio::content_type_is_a(&m, "application/x-executable"))
+    // Um .js costuma abrir no editor: só conta se quem abre for um executor (visto em `abrir_no_padrao`).
+    let ext = a.file.basename().and_then(|b| b.extension().map(|e| e.to_string_lossy().to_lowercase())).is_some_and(|e| e != "js" && EXT.contains(&e.as_str()));
+    !a.pasta() && (ext || TIPOS.contains(&m.as_str()) || super::isolado::EXE.contains(&m.as_str()) || super::isolado::APPIMAGE.contains(&m.as_str()) || TIPOS[..5].iter().any(|t| gio::content_type_is_a(&m, t)))
+}
+
+/// Aplicativos que rodam o arquivo em vez de só mostrar.
+fn executor(app: &gio::AppInfo) -> bool {
+    let n = app.executable().file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    ["wine", "java", "javaws", "sh", "bash", "python", "python3", "perl", "bottles", "bottles-cli", "protontricks-launch", "appimagelauncher", "ailauncher", "qarma", "gdebi", "node"].iter().any(|x| n == *x || n.starts_with("wine") || n.starts_with("java"))
+}
+
+/// Site de onde o navegador disse que este arquivo veio.
+pub fn veio_de(p: &std::path::Path) -> Option<String> {
+    let mut b = [0u8; 2048];
+    let n = rustix::fs::getxattr(p, "user.xdg.origin.url", &mut b[..]).ok()?;
+    let u = String::from_utf8_lossy(&b[..n]).into_owned();
+    let h = u.split_once("://")?.1.split(['/', '?', '#']).next()?.rsplit('@').next()?.to_string();
+    (!h.is_empty()).then(|| limpo(&h))
 }
 
 fn contexto() -> gio::AppLaunchContext {
@@ -124,23 +140,90 @@ fn contexto() -> gio::AppLaunchContext {
 }
 
 pub fn abrir_arquivo(a: &Arq, pai: &gtk::Window) {
+    let a = &a.certo();
     let m = a.mime();
     // Um atalho de programa (.desktop) sempre abre como texto: o nome e o ícone dele podem mentir.
     if m == "application/x-desktop" {
         return abrir_no_padrao(a, "text/plain", pai);
     }
-    if programa(a) && cfg(|c| c.avisar_programa) {
-        let (a2, p2) = (a.clone(), pai.clone());
-        return dialogos::perguntar(pai, "Isto é um programa", &format!("“{}” pode mudar coisas no computador. Abra só se você sabe de onde ele veio.", a.nome()),
-            "Abrir mesmo assim", "perigo", move || abrir_no_padrao(&a2, &a2.mime(), &p2));
-    }
     abrir_no_padrao(a, &m, pai);
+}
+
+/// Avisa antes, se abrir este arquivo com este aplicativo roda um programa.
+pub fn abrir_escolhido(app: &gio::AppInfo, a: &[Arq], pai: &gtk::Window) {
+    let risco = a.iter().find(|a| (e_programa(a) && a.mime() != "application/x-desktop") || executor(app));
+    let Some(r) = risco.filter(|_| cfg(|c| c.avisar_programa)) else { return abrir_com(app, a) };
+    let de = r.caminho().and_then(|p| veio_de(&p)).map(|h| format!(" Ele foi baixado de {h}.")).unwrap_or_default();
+    let falso = super::verificar::disfarce(&r.nome_real()).map(|t| format!(" Atenção: {t}")).unwrap_or_default();
+    let (app, a) = (app.clone(), a.to_vec());
+    dialogos::perguntar(pai, "Isto é um programa", &format!("“{}” pode mudar coisas no computador e abre com {}.{de}{falso} Abra só se você sabe de onde ele veio.", r.nome(), app.name()),
+        "Abrir mesmo assim", "perigo", move || abrir_com(&app, &a));
 }
 
 fn abrir_no_padrao(a: &Arq, mime: &str, pai: &gtk::Window) {
     match gio::AppInfo::default_for_type(mime, false) {
-        Some(app) => abrir_com(&app, std::slice::from_ref(a)),
+        Some(app) => abrir_escolhido(&app, std::slice::from_ref(a), pai),
         None => dialogos::abrir_com(std::slice::from_ref(a), pai),
+    }
+}
+
+/// Roda um AppImage depois de um aviso. O arquivo ganha permissão de programa, que o AppImage exige.
+pub fn rodar_appimage(a: &Arq, pai: &gtk::Window) {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(p) = a.caminho() else { return };
+    let de = veio_de(&p).map(|h| format!(" Foi baixado de {h}.")).unwrap_or_default();
+    dialogos::perguntar(pai, "Executar este programa?", &format!("“{}” é um programa e pode ler e mudar os seus arquivos.{de} Rode só se você confia em quem fez.", a.nome()), "Executar", "perigo", move || {
+        let r = std::fs::metadata(&p).and_then(|m| std::fs::set_permissions(&p, std::fs::Permissions::from_mode(m.permissions().mode() & 0o777 | 0o100)))
+            .and_then(|_| lancar(std::process::Command::new(&p).current_dir(p.parent().unwrap_or(&p))));
+        if let Err(e) = r {
+            dialogos::aviso("Não consegui executar", &e.to_string());
+        }
+    });
+}
+
+/// Cria atalhos com um nome livre. Sem destino, ficam ao lado de cada item.
+pub fn atalhos(f: &[gio::File], destino: Option<&gio::File>) {
+    let mut falhas = vec![];
+    for x in f {
+        let (Some(p), Some(d)) = (x.path(), destino.and_then(|d| d.path()).or_else(|| x.parent().and_then(|p| p.path()))) else { continue };
+        let base = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mesmo = p.parent() == Some(d.as_path());
+        for n in 0..1000 {
+            let nome = match (n, mesmo) { (0, false) => base.clone(), (0, true) => format!("Atalho para {base}"), _ => format!("Atalho para {base} ({n})") };
+            match std::os::unix::fs::symlink(&p, d.join(nome)) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => { falhas.push(format!("{base}: {e}")); break }
+                Ok(()) => break,
+            }
+        }
+    }
+    if !falhas.is_empty() {
+        dialogos::aviso("Não consegui criar o atalho", &falhas[..falhas.len().min(5)].join("\n"));
+    }
+}
+
+/// Submenu com os lugares mais usados: favoritos, pastas da pessoa e discos.
+pub fn menu_levar(m: &super::menu::Menu, a: &[Arq]) {
+    use glib::UserDirectory as U;
+    let mut v: Vec<gio::File> = cfg(|c| c.fixados.iter().map(|u| gio::File::for_uri(u)).filter(|f| f.path().is_some_and(|p| p.is_dir())).take(8).collect());
+    for d in [U::Desktop, U::Documents, U::Downloads, U::Pictures, U::Music, U::Videos] {
+        if let Some(f) = glib::user_special_dir(d).filter(|p| p.is_dir()).map(gio::File::for_path) {
+            if !v.iter().any(|x| x.equal(&f)) { v.push(f) }
+        }
+    }
+    v.extend(gio::VolumeMonitor::get().mounts().into_iter().filter(|m| !m.is_shadowed()).map(|m| m.default_location()).filter(|f| f.path().is_some_and(|p| p != std::path::Path::new("/") && !p.starts_with("/boot"))));
+    let c: Vec<PathBuf> = a.iter().filter_map(|a| a.caminho()).collect();
+    for (t, tipo, ic) in [("Copiar para", Tipo::Copiar, "edit-copy"), ("Mover para", Tipo::Mover, "go-next")] {
+        m.rotulo(t);
+        for f in &v {
+            let (c, d) = (c.clone(), f.path().unwrap_or_default());
+            m.item(ic, &nome_do_local(f), "", move || operacoes::levar(tipo, c.clone(), d.clone()));
+        }
+        let c = c.clone();
+        m.item("list-add", "Outra pasta…", "", move || {
+            let (c, d) = (c.clone(), gtk::FileDialog::builder().title(t).modal(true).build());
+            d.select_folder(super::app().and_then(|a| a.active_window()).as_ref(), gio::Cancellable::NONE, move |r| if let Some(d) = r.ok().and_then(|f| f.path()) { operacoes::levar(tipo, c, d) });
+        });
     }
 }
 
@@ -151,18 +234,37 @@ pub fn abrir_com(app: &gio::AppInfo, a: &[Arq]) {
     }
 }
 
-pub fn terminal(p: &std::path::Path) {
-    for t in ["konsole", "xdg-terminal-exec", "x-terminal-emulator"] {
-        if glib::find_program_in_path(t).is_some()
-            && std::process::Command::new(t).current_dir(p).spawn().map(|mut c| std::thread::spawn(move || c.wait())).is_ok() {
-                return;
-            }
+/// Abre o terminal numa pasta, com ou sem um programa dentro. Os argumentos vão um a um, sem passar por shell.
+pub fn no_terminal(p: &std::path::Path, prog: &[std::ffi::OsString]) {
+    let r = if let Some(k) = do_sistema("konsole") {
+        let mut c = std::process::Command::new(k);
+        c.arg("--workdir").arg(p);
+        if !prog.is_empty() { c.arg("-e").args(prog); }
+        lancar(c.current_dir(p))
+    } else if let Some(t) = do_sistema("xdg-terminal-exec").or_else(|| do_sistema("x-terminal-emulator")) {
+        let mut c = std::process::Command::new(&t);
+        if !prog.is_empty() {
+            if t.ends_with("x-terminal-emulator") { c.arg("-e"); }
+            c.args(prog);
+        }
+        lancar(c.current_dir(p))
+    } else {
+        return dialogos::aviso("Terminal não encontrado", "Instale o Konsole para usar esta opção.");
+    };
+    if let Err(e) = r {
+        dialogos::aviso("O terminal não abriu", &e.to_string());
     }
-    dialogos::aviso("Terminal não encontrado", "Instale o Konsole para usar esta opção.");
+}
+pub fn terminal(p: &std::path::Path) {
+    no_terminal(p, &[]);
 }
 
 /// Etiquetas no mesmo formato do Dolphin (user.xdg.tags).
 pub const ETIQUETAS: [(&str, &str); 3] = [("Escolhidas", "#4a98f0"), ("Prontas", "#3fbf86"), ("Revisar", "#f0605f")];
+
+pub fn cor_da_etiqueta(n: &str) -> &'static str {
+    ETIQUETAS.iter().find(|e| e.0 == n).map_or("#8b93a5", |e| e.1)
+}
 
 pub fn etiquetas(a: &Arq) -> Vec<String> {
     a.info.attribute_string("xattr::xdg.tags").map(|s| s.split(',').filter(|t| !t.is_empty()).map(str::to_string).collect()).unwrap_or_default()
@@ -182,4 +284,5 @@ pub fn etiquetar(a: &[Arq], nome: &str) {
             return dialogos::aviso("Este disco não guarda etiquetas", &crate::motor::explicar(e));
         }
     }
+    super::remontar();
 }

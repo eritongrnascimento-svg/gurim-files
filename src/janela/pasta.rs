@@ -1,6 +1,6 @@
 //! Leitura e vigia de uma pasta. A gtk::DirectoryList do GTK 4.22 usa memória já liberada quando a pasta
 //! muda no mesmo instante em que a janela sai dela, e o programa cai; por isso a lista é nossa.
-use super::comum::ATRIBUTOS;
+use super::comum::{icone_de, ATRIBUTOS, RAPIDOS};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-const LOTE: i32 = 500;
+const LOTE: i32 = 1000;
+/// O primeiro lote é pequeno: a pasta aparece na hora, por maior que seja.
+const PRIMEIRO: i32 = 150;
 /// Tempo para juntar mudanças seguidas numa atualização só.
 const JUNTAR: Duration = Duration::from_millis(120);
 
@@ -33,8 +35,22 @@ impl Drop for Pasta {
 }
 
 fn pronta(pasta: &gio::File, i: gio::FileInfo) -> gio::FileInfo {
-    i.set_attribute_object("standard::file", &pasta.child(i.name()));
+    let f = pasta.child(i.name());
+    let e_pasta = i.file_type() == gio::FileType::Directory;
+    if !i.has_attribute("standard::content-type") {
+        i.set_content_type(&if e_pasta { "inode/directory".into() } else { i.attribute_string("standard::fast-content-type").unwrap_or_default() });
+    }
+    if pasta.is_native() || e_pasta {
+        i.set_icon(&icone_de(&i.content_type().unwrap_or_default(), &f, e_pasta));
+    }
+    // A chave da ordem por nome é calculada uma vez só, e não a cada comparação.
+    i.set_attribute_object("gurim::chave", &glib::BoxedAnyObject::new(glib::FilenameCollationKey::from(i.display_name())));
+    i.set_attribute_object("standard::file", &f);
     i
+}
+
+fn atributos(f: &gio::File) -> &'static str {
+    if f.is_native() { RAPIDOS } else { ATRIBUTOS }
 }
 
 fn nosso_temporario(n: &std::path::Path) -> bool {
@@ -103,9 +119,11 @@ impl Pasta {
     }
 
     async fn encher(eu: &Weak<Self>, local: &gio::File) -> Result<(), glib::Error> {
-        let e = local.enumerate_children_future(ATRIBUTOS, gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT).await?;
+        let e = local.enumerate_children_future(atributos(local), gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT).await?;
+        let mut lote = PRIMEIRO;
         loop {
-            let v = e.next_files_future(LOTE, glib::Priority::DEFAULT).await?;
+            let v = e.next_files_future(lote, glib::Priority::DEFAULT).await?;
+            lote = LOTE;
             // A janela já saiu desta pasta: para de ler.
             let Some(p) = eu.upgrade() else { return Ok(()) };
             if v.is_empty() {
@@ -143,7 +161,7 @@ impl Pasta {
             // Cada nome é conferido no disco: o que vale é o que está lá agora, não a ordem dos avisos.
             let mut novos = HashMap::new();
             for n in nomes {
-                let r = local.child(&n).query_info_future(ATRIBUTOS, gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT).await;
+                let r = local.child(&n).query_info_future(atributos(&local), gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT).await;
                 match r {
                     Ok(i) => { novos.insert(n, Some(pronta(&local, i))); }
                     Err(e) if e.matches(gio::IOErrorEnum::NotFound) => { novos.insert(n, None); }

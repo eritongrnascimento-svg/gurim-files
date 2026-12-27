@@ -1,19 +1,26 @@
 Package: gurim-files
-Version: 0.1.0~beta2
+Version: 0.1.0~beta4
 Section: utils
 Priority: optional
 Architecture: amd64
 Maintainer: Gurim OS <contato@gurimos.cloud>
 Depends: @SHLIBS@, bubblewrap, gvfs, gvfs-backends
-Recommends: ffmpeg, poppler-utils, librsvg2-bin, libgsf-bin, heif-thumbnailer, 7zip
+Recommends: 7zip, dosfstools, exfatprogs, ffmpeg, gvfs-fuse, heif-thumbnailer, libgsf-bin, librsvg2-bin, ntfs-3g, openssh-client, pkexec, poppler-utils, pulseaudio-utils, squashfs-tools, udisks2
+Suggests: clamav, wsdd
 Homepage: https://github.com/eritongrnascimento-svg/gurim-files
 Description: gerenciador de arquivos do Gurim OS (beta)
  Modo Tradicional ou modo Colunas, com abas, tela dividida, visão rápida,
  etiquetas e as ações do Gurim no menu de contexto.
  .
+ Conecta a servidores (SFTP, Windows, NAS, WebDAV e FTP), toca áudio e
+ vídeo num mini player, cuida de discos e pendrives e procura vírus e
+ arquivos com defeito.
+ .
  Cada cópia é gravada num arquivo temporário, relida do disco e comparada
  antes de receber o nome final. Ao mover entre discos, o original só sai
  depois disso. Se a energia cair, o programa oferece continuar.
+ .
+ Fork do Colunas, de Fabricio Polito.
  .
  É uma versão de testes e não substitui o gerenciador de arquivos do
  sistema.

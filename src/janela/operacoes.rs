@@ -51,6 +51,16 @@ impl Tela for Ligacao {
     }
 }
 
+/// A operação atual, para mostrar fora da janela dela.
+#[derive(Clone)]
+pub struct Agora {
+    pub titulo: String,
+    pub parte: f64,
+    pub detalhe: String,
+    pub pausado: bool,
+    pub fila: usize,
+}
+
 struct Item {
     id: u64,
     titulo: String,
@@ -75,8 +85,12 @@ pub struct Ops {
     voltas: RefCell<Vec<Volta>>,
     segura: RefCell<Option<gio::ApplicationHoldGuard>>,
     inibido: Cell<u32>,
+    /// A pessoa fechou a janela: ela não volta sozinha até a fila acabar.
+    escondida: Cell<bool>,
+    /// Saiu um aviso do sistema porque não havia janela nenhuma aberta.
+    avisado: Cell<bool>,
     #[allow(clippy::type_complexity)]
-    ouvintes: RefCell<Vec<Box<dyn Fn(Option<(String, f64)>)>>>,
+    ouvintes: RefCell<Vec<Box<dyn Fn(Option<&Agora>)>>>,
 }
 
 thread_local! {
@@ -86,8 +100,20 @@ thread_local! {
 pub fn ocupado() -> bool {
     OPS.with(|o| !o.fila.borrow().is_empty())
 }
-/// O rodapé das janelas acompanha a operação atual.
-pub fn ouvir(f: impl Fn(Option<(String, f64)>) + 'static) {
+/// A operação atual, para uma janela que acabou de abrir.
+pub fn agora() -> Option<Agora> {
+    OPS.with(|o| o.agora())
+}
+pub fn pausar_ou_seguir() {
+    OPS.with(|o| {
+        let f = o.fila.borrow();
+        let para = !f.first().is_some_and(|i| i.ctl.pausado());
+        f.iter().for_each(|i| i.pausar(para));
+    });
+    OPS.with(|o| o.contar());
+}
+/// A lateral das janelas acompanha a operação atual.
+pub fn ouvir(f: impl Fn(Option<&Agora>) + 'static) {
     OPS.with(|o| o.ouvintes.borrow_mut().push(Box::new(f)));
 }
 pub fn pode_desfazer() -> bool {
@@ -167,6 +193,15 @@ pub fn mostrar() {
 }
 
 impl Ops {
+    fn agora(&self) -> Option<Agora> {
+        let f = self.fila.borrow();
+        f.first().map(|i| Agora { titulo: i.titulo.clone(), parte: i.barra.fraction(), detalhe: i.detalhe.label().into(), pausado: i.ctl.pausado(), fila: f.len() - 1 })
+    }
+    fn contar(&self) {
+        let a = self.agora();
+        self.ouvintes.borrow().iter().for_each(|f| f(a.as_ref()));
+    }
+
     fn mostrar(&self) {
         if let Some(j) = &*self.janela.borrow() {
             return j.present();
@@ -185,14 +220,18 @@ impl Ops {
         let r = gtk::ScrolledWindow::builder().child(&lista).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
         corpo.append(&r);
         let pes = caixa(gtk::Orientation::Horizontal, 8, "");
-        pes.set_halign(gtk::Align::End);
+        let nota = rotulo("Pode fechar esta janela: nada é cancelado, e o andamento fica na lateral.", "suave");
+        nota.set_hexpand(true);
+        nota.set_wrap(true);
+        pes.append(&nota);
         pes.append(&bt("Pausar tudo", "", |b| {
             OPS.with(|o| {
                 let f = o.fila.borrow();
                 let para = !f.first().is_some_and(|i| i.ctl.pausado());
                 f.iter().for_each(|i| i.pausar(para));
                 b.set_label(if para { "CONTINUAR TUDO" } else { "PAUSAR TUDO" });
-            })
+            });
+            OPS.with(|o| o.contar());
         }));
         corpo.append(&pes);
         *self.lista.borrow_mut() = Some(lista);
@@ -200,6 +239,17 @@ impl Ops {
             OPS.with(|o| {
                 o.lista.borrow_mut().take();
                 o.janela.borrow_mut().take();
+                if !o.fila.borrow().is_empty() {
+                    o.escondida.set(true);
+                    // Sem nenhuma janela do programa, a cópia ainda precisa aparecer em algum lugar.
+                    if let (Some(app), true) = (super::app(), super::sem_janelas()) {
+                        let n = gio::Notification::new("A cópia continua");
+                        n.set_body(Some("Abra o Gurim Files para acompanhar, pausar ou cancelar."));
+                        n.set_icon(&gio::ThemedIcon::new("gurim-files"));
+                        app.send_notification(Some("copia"), &n);
+                        o.avisado.set(true);
+                    }
+                }
             });
             glib::Propagation::Proceed
         });
@@ -226,12 +276,14 @@ impl Ops {
         let detalhe = rotulo("Começa quando a anterior terminar", "fraco");
         detalhe.set_hexpand(true);
         let c = ctl.clone();
-        let cancelar = botao("window-close", "Cancelar", move |b| {
+        // Com o nome escrito: um X aqui parecia o de fechar a janela.
+        let cancelar = bt("Cancelar", "", move |b| {
             c.cancelar();
             b.set_sensitive(false);
         });
         let pausa = botao("media-playback-pause", "Pausar", move |_| {
-            OPS.with(|o| if let Some(i) = o.fila.borrow().iter().find(|i| i.id == id) { i.pausar(!i.ctl.pausado()) })
+            OPS.with(|o| if let Some(i) = o.fila.borrow().iter().find(|i| i.id == id) { i.pausar(!i.ctl.pausado()) });
+            OPS.with(|o| o.contar());
         });
         pe.append(&detalhe);
         pe.append(&pausa);
@@ -249,6 +301,8 @@ impl Ops {
         self.fila.borrow_mut().push(it);
         if self.fila.borrow().len() == 1 {
             self.comecar();
+        } else {
+            self.contar();
         }
     }
 
@@ -259,7 +313,13 @@ impl Ops {
             if let (Some(app), n @ 1..) = (super::app(), self.inibido.replace(0)) {
                 app.uninhibit(n);
             }
-            self.ouvintes.borrow().iter().for_each(|f| f(None));
+            self.contar();
+            self.escondida.set(false);
+            if let (Some(app), true) = (super::app(), self.avisado.replace(false)) {
+                let n = gio::Notification::new("A operação terminou");
+                n.set_icon(&gio::ThemedIcon::new("gurim-files"));
+                app.send_notification(Some("copia"), &n);
+            }
             if let Some(j) = self.janela.borrow().clone() {
                 glib::idle_add_local_once(move || j.close());
             }
@@ -276,7 +336,7 @@ impl Ops {
         it.inicio.set(Some(Instant::now()));
         it.linha.set_label("Preparando…");
         it.detalhe.set_label("");
-        self.ouvintes.borrow().iter().for_each(|f| f(Some((it.titulo.clone(), 0.0))));
+        self.contar();
         // Operações rápidas não abrem janela nenhuma.
         let id = it.id;
         glib::timeout_add_local(std::time::Duration::from_millis(1500), move || {
@@ -284,7 +344,7 @@ impl Ops {
                 // Com uma pergunta aberta, o andamento espera a resposta para não ficar na frente dela.
                 true if dialogos::perguntando() => glib::ControlFlow::Continue,
                 v => {
-                    if v {
+                    if v && !o.escondida.get() {
                         glib::idle_add_local_once(mostrar);
                     }
                     glib::ControlFlow::Break
@@ -321,10 +381,12 @@ impl Ops {
         if !i.ctl.pausado() {
             i.detalhe.set_label(&d);
         }
-        self.ouvintes.borrow().iter().for_each(|o| o(Some((i.titulo.clone(), f))));
+        self.contar();
     }
 
     fn terminou(&self, fim: Fim) {
+        // Servidores e celulares não avisam das mudanças: relê o que está aberto neles.
+        super::cada_painel(|p| if !p.local().is_native() && !e_pagina(&p.local()) && !na_lixeira(&p.local()) { p.montar() });
         if self.fila.borrow().is_empty() {
             return;
         }
@@ -429,12 +491,37 @@ fn fazer(t: Trabalho, ctl: &Controle) -> Fim {
     }
 }
 
+/// Para onde um item da lixeira pode voltar. A ficha dele é um texto que qualquer um pode escrever num pendrive: ela
+/// não pode mandar um arquivo para fora do disco de onde veio, nem para as pastas que abrem programas sozinhas.
+fn volta_permitida(orig: &std::path::Path, real: &std::path::Path, casa: &std::path::Path) -> Result<(), String> {
+    use std::path::Component as C;
+    if !orig.is_absolute() || orig.components().any(|c| !matches!(c, C::RootDir | C::Normal(_))) || orig.file_name().is_none() {
+        return Err("O endereço de origem deste item é inválido.".into());
+    }
+    // DISCO/.Trash-1000/files/NOME ou DISCO/.Trash/1000/files/NOME
+    let lixo = real.ancestors().find(|p| p.file_name().is_some_and(|n| n == ".Trash" || n.to_string_lossy().starts_with(".Trash-")));
+    if let Some(disco) = lixo.and_then(|p| p.parent()) {
+        // Confere o lugar de verdade, sem os atalhos do caminho: um atalho no pendrive poderia apontar para fora.
+        let perto = orig.ancestors().skip(1).find_map(|p| p.canonicalize().ok()).unwrap_or_default();
+        let disco = disco.canonicalize().map_err(|e| e.to_string())?;
+        if !orig.starts_with(&disco) || !perto.starts_with(&disco) {
+            return Err("Este item veio de outro disco e pede para ser gravado fora dele. Por segurança, ele não foi restaurado: arraste-o para onde quiser.".into());
+        }
+        let c = |x: &str| casa.join(x);
+        if [".config/autostart", ".config/systemd", ".local/share/applications", ".local/share/kio", ".local/share/dbus-1", ".ssh", ".bashrc", ".profile", ".bash_profile"].iter().any(|x| orig.starts_with(c(x))) {
+            return Err("Este item pede para voltar a uma pasta que abre programas sozinha. Por segurança, ele não foi restaurado.".into());
+        }
+    }
+    Ok(())
+}
+
 /// Tira da lixeira usando o mesmo motor: o item volta inteiro, e só depois a ficha dele sai.
 fn restaurar(f: &gio::File, ctl: &Controle, rel: &mut Relatorio) -> Result<(), String> {
     let i = f.query_info("trash::orig-path,standard::target-uri", gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS, gio::Cancellable::NONE).map_err(erro_gio)?;
     let orig = i.attribute_byte_string("trash::orig-path").map(|s| PathBuf::from(s.as_str())).ok_or("Não sei de onde este item veio.")?;
     let real = i.attribute_string("standard::target-uri").and_then(|u| gio::File::for_uri(&u).path()).ok_or("Não achei o item na lixeira.")?;
     let (pai, nome) = (orig.parent().ok_or("Lugar de origem inválido.")?, orig.file_name().ok_or("Lugar de origem inválido.")?);
+    volta_permitida(&orig, &real, &glib::home_dir())?;
     std::fs::create_dir_all(pai).map_err(|e| e.to_string())?;
     let p = Pedido { tipo: Tipo::Mover, itens: vec![motor::Item { origem: real.clone(), nome: Some(nome.to_owned()) }], destino: pai.to_owned() };
     let r = executar(&p, ctl, &mut Ligacao);
@@ -459,3 +546,27 @@ pub fn conferir_interrompidas() {
 }
 
 pub type Resp = Sender<Decisao>;
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use std::path::Path;
+    #[test]
+    fn ficha_falsa_da_lixeira() {
+        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("gurim-files-lixo-{}", std::process::id()));
+        let (casa, pen) = (d.join("casa"), d.join("pen"));
+        std::fs::create_dir_all(pen.join(".Trash-1000/files")).unwrap();
+        std::fs::create_dir_all(pen.join("Fotos")).unwrap();
+        std::fs::create_dir_all(casa.join(".config/autostart")).unwrap();
+        std::os::unix::fs::symlink(&casa, pen.join("atalho")).unwrap();
+        let real = pen.join(".Trash-1000/files/x");
+        let v = |o: &Path| volta_permitida(o, &real, &casa).is_ok();
+        assert!(v(&pen.join("Fotos/x")) && v(&pen.join("Nova/sub/x")));
+        for o in [casa.join(".config/autostart/x.desktop"), pen.join("../casa/x"), "relativo/x".into(), "/etc/x".into(), pen.join("atalho/x"), pen.join("atalho/.config/autostart/x")] {
+            assert!(!v(&o), "aceitou {}", o.display());
+        }
+        // A lixeira da pasta pessoal é escrita só pelo sistema: volta para qualquer lugar.
+        assert!(volta_permitida(Path::new("/mnt/x/y"), &casa.join(".local/share/Trash/files/y"), &casa).is_ok());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}

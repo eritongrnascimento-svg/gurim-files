@@ -3,7 +3,9 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::path::PathBuf;
 
-pub const ATRIBUTOS: &str = "standard::*,time::modified,unix::mode,unix::is-mountpoint,access::*,trash::*,xattr::xdg.tags";
+pub const ATRIBUTOS: &str = "standard::*,time::modified,time::created,time::access,unix::uid,unix::mode,unix::is-mountpoint,trash::*,xattr::xdg.tags,xattr::gurim.cor";
+/// Para listar uma pasta local: o tipo sai do nome, sem abrir cada arquivo. O tipo certo é lido quando faz falta.
+pub const RAPIDOS: &str = "standard::type,standard::name,standard::display-name,standard::size,standard::is-hidden,standard::is-backup,standard::is-symlink,standard::fast-content-type,time::modified,time::created,time::access,unix::uid,unix::mode,xattr::xdg.tags,xattr::gurim.cor";
 
 #[derive(Clone, Debug)]
 pub struct Arq {
@@ -19,10 +21,23 @@ impl Arq {
     }
     pub fn ler(file: &gio::File) -> Option<Arq> {
         let info = file.query_info(ATRIBUTOS, gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE).ok()?;
+        info.set_icon(&icone_de(&info.content_type().unwrap_or_default(), file, info.file_type() == gio::FileType::Directory));
         Some(Arq { file: file.clone(), info })
     }
+    /// O mesmo arquivo, com o tipo conferido pelo conteúdo e não só pelo nome.
+    pub fn certo(&self) -> Arq {
+        if self.pasta() || !self.file.is_native() { self.clone() } else { Arq::ler(&self.file).unwrap_or_else(|| self.clone()) }
+    }
+    /// O nome como está no disco, para procurar truques.
+    pub fn nome_real(&self) -> String {
+        self.info.display_name().into()
+    }
+    pub fn toca(&self) -> bool {
+        let m = self.mime();
+        m.starts_with("audio/") || m.starts_with("video/")
+    }
     pub fn nome(&self) -> String {
-        self.info.display_name().replace(['\n', '\r'], "␤")
+        limpo(&self.info.display_name())
     }
     pub fn pasta(&self) -> bool {
         self.info.file_type() == gio::FileType::Directory
@@ -39,6 +54,58 @@ impl Arq {
     pub fn caminho(&self) -> Option<PathBuf> {
         self.file.path()
     }
+}
+
+/// Tira do nome mostrado os sinais invisíveis que invertem ou escondem letras: com eles, "foto\u{202e}gpj.exe" aparece como
+/// se fosse uma foto. O arquivo no disco não muda.
+pub fn limpo(n: &str) -> String {
+    n.chars().map(|c| if enganoso(c) { '\u{fffd}' } else if c == '\n' || c == '\r' { '␤' } else { c }).collect()
+}
+pub fn enganoso(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{ad}') || c.is_control() && c != '\n' && c != '\r'
+}
+
+thread_local! {
+    static ICONES: std::cell::RefCell<std::collections::HashMap<String, gio::Icon>> = Default::default();
+    static ESPECIAIS: Vec<(PathBuf, &'static str)> = {
+        use glib::UserDirectory as U;
+        let casa = glib::home_dir();
+        let mut v: Vec<_> = [(U::Desktop, "user-desktop"), (U::Documents, "folder-documents"), (U::Downloads, "folder-download"), (U::Pictures, "folder-pictures"), (U::Music, "folder-music"),
+            (U::Videos, "folder-videos"), (U::PublicShare, "folder-publicshare"), (U::Templates, "folder-templates")].into_iter()
+            .filter_map(|(d, n)| Some((glib::user_special_dir(d).filter(|p| *p != casa)?, n))).collect();
+        v.push((casa, "user-home"));
+        v
+    };
+}
+
+/// Ícone do tipo, sempre com um substituto: nenhum arquivo fica sem figura porque o tema não conhece o tipo dele.
+pub fn icone_de(mime: &str, f: &gio::File, pasta: bool) -> gio::Icon {
+    if pasta {
+        let n = f.path().and_then(|p| ESPECIAIS.with(|e| e.iter().find(|x| x.0 == p).map(|x| x.1))).unwrap_or("folder");
+        return gio::ThemedIcon::from_names(&[n, "folder"]).upcast();
+    }
+    if let Some(i) = ICONES.with_borrow(|m| m.get(mime).cloned()) {
+        return i;
+    }
+    let mut n: Vec<String> = gio::content_type_get_icon(mime).downcast_ref::<gio::ThemedIcon>().map(|i| i.names().iter().filter(|n| !n.ends_with("-symbolic")).map(|n| n.to_string()).collect()).unwrap_or_default();
+    let e = |v: &[&str]| v.contains(&mime);
+    let mais: &[&str] = if super::isolado::EXE.contains(&mime) || e(&["application/x-msi", "application/x-ms-shortcut", "application/x-bat"]) {
+        &["application-x-ms-dos-executable", "application-x-msdownload", "application-x-executable"]
+    } else if super::isolado::APPIMAGE.contains(&mime) || e(&["application/x-executable", "application/x-pie-executable", "application/x-sharedlib", "application/x-desktop", "application/x-object"]) {
+        &["application-x-executable", "application-x-executable-script"]
+    } else if ["zip", "compressed", "tar", "7z", "rar", "package", "archive", "flatpak"].iter().any(|x| mime.contains(x)) {
+        &["package-x-generic", "application-x-archive"]
+    } else if mime.starts_with("application/") && !e(&["application/octet-stream"]) {
+        &["x-office-document", "text-x-generic"]
+    } else {
+        &["text-x-generic", "unknown"]
+    };
+    // O genérico do sistema vem antes do nosso só quando ele diz algo do tipo.
+    n.retain(|x| x != "application-x-generic");
+    n.extend(mais.iter().map(|x| x.to_string()));
+    let i: gio::Icon = gio::ThemedIcon::from_names(&n.iter().map(String::as_str).collect::<Vec<_>>()).upcast();
+    ICONES.with_borrow_mut(|m| m.insert(mime.to_string(), i.clone()));
+    i
 }
 
 pub fn tamanho(n: u64) -> String {
@@ -125,8 +192,20 @@ pub fn limpar(b: &gtk::Box) {
 
 /// Nome para mostrar de uma pasta: "Início", "Lixeira" ou o nome dela.
 pub fn nome_do_local(f: &gio::File) -> String {
-    if f.uri() == "trash:///" {
-        return "Lixeira".into();
+    match f.uri().as_str() {
+        "trash:///" => return "Lixeira".into(),
+        COMPUTADOR => return "Meu computador".into(),
+        REDE => return "Rede".into(),
+        _ => {}
+    }
+    // A raiz de um servidor chama-se "/": mostra o nome dele, sem o usuário.
+    if !f.is_native() && f.parent().is_none() {
+        if let Some((_, r)) = f.uri().split_once("://") {
+            let r = glib::Uri::unescape_string(r.trim_end_matches('/'), None::<&str>).map(|s| s.to_string()).unwrap_or(r.into());
+            let (h, resto) = r.split_once('/').unwrap_or((&r, ""));
+            let h = h.rsplit_once('@').map_or(h, |x| x.1);
+            return limpo(&if resto.is_empty() { h.to_string() } else { format!("{resto} em {h}") });
+        }
     }
     if let Some(p) = f.path() {
         if p == glib::home_dir() {
@@ -136,7 +215,26 @@ pub fn nome_do_local(f: &gio::File) -> String {
             return "Sistema".into();
         }
     }
-    f.basename().map(|b| b.to_string_lossy().into_owned()).unwrap_or_else(|| f.uri().to_string())
+    f.basename().map(|b| limpo(&b.to_string_lossy())).unwrap_or_else(|| f.uri().to_string())
+}
+
+/// Páginas do programa que não são pastas.
+pub const COMPUTADOR: &str = "computador:///";
+pub const REDE: &str = "rede:///";
+pub fn e_pagina(f: &gio::File) -> bool {
+    f.has_uri_scheme("computador") || f.has_uri_scheme("rede")
+}
+
+/// Programa instalado pelo sistema. O PATH da pessoa vem depois: nele, qualquer programa poderia plantar um `konsole` falso.
+pub fn do_sistema(n: &str) -> Option<PathBuf> {
+    ["/usr/bin", "/usr/sbin", "/bin", "/sbin"].iter().map(|d| std::path::Path::new(d).join(n)).find(|p| p.is_file())
+}
+
+/// Abre um programa sem esperar por ele.
+pub fn lancar(c: &mut std::process::Command) -> std::io::Result<()> {
+    let mut f = c.stdin(std::process::Stdio::null()).spawn()?;
+    std::thread::spawn(move || f.wait());
+    Ok(())
 }
 
 pub fn na_lixeira(f: &gio::File) -> bool {
@@ -145,5 +243,10 @@ pub fn na_lixeira(f: &gio::File) -> bool {
 
 /// Volta para a linha principal da janela a partir de outra linha.
 pub fn na_janela(f: impl FnOnce() + Send + 'static) {
-    glib::MainContext::default().invoke(f);
+    // `invoke` pode rodar na linha de quem chama, quando a janela está entre dois passos: aqui a ordem espera a vez dela.
+    let mut f = Some(f);
+    glib::idle_add_full(glib::Priority::DEFAULT, move || {
+        if let Some(f) = f.take() { f() }
+        glib::ControlFlow::Break
+    });
 }

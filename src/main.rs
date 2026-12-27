@@ -1,4 +1,10 @@
 fn main() -> gtk::glib::ExitCode {
+    // Só o próprio programa chama isto, já dentro do isolamento.
+    if std::env::args().nth(1).as_deref() == Some("--ajudante-de-imagens") {
+        std::panic::set_hook(Box::new(|_| {}));
+        let _ = gurim_files::ajudante::rodar();
+        return gtk::glib::ExitCode::SUCCESS;
+    }
     let a: Vec<_> = std::env::args().skip(1).collect();
     if a.iter().any(|x| x == "--versao" || x == "--version") {
         println!("Gurim Files {}", gurim_files::janela::versao());
@@ -9,5 +15,20 @@ fn main() -> gtk::glib::ExitCode {
         eprintln!("O Gurim Files não roda como administrador.");
         return gtk::glib::ExitCode::FAILURE;
     }
+    repintura_completa();
     gurim_files::janela::rodar()
+}
+
+/// O GTK 4.22 calcula pequena demais a parte a repintar quando um texto muda, e sobra um risco do texto anterior.
+/// Aqui a janela é sempre repintada inteira. Os programas abertos a partir dela não herdam a opção.
+fn repintura_completa() {
+    if std::env::var_os("GSK_DEBUG").is_some() {
+        return;
+    }
+    std::env::set_var("GSK_DEBUG", "full-redraw");
+    // A opção é lida quando nasce o primeiro desenhista.
+    if gtk::init().is_ok() {
+        drop(gtk::gsk::CairoRenderer::new());
+    }
+    std::env::remove_var("GSK_DEBUG");
 }

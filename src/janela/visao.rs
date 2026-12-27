@@ -8,20 +8,47 @@ use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// Prévia grande de um arquivo. Cada pedido usa um arquivo novo, apagado assim que a imagem é carregada.
+/// Prévia grande de um arquivo.
 async fn figura(a: &Arq, lado: u32, pagina: u32) -> Option<gdk::Texture> {
     let (c, m) = (a.caminho()?, a.mime());
-    if !isolado::tem_previa(&m) || !a.file.is_native() {
+    if !isolado::tem_miniatura(&m) || !a.file.is_native() {
         return None;
     }
-    thread_local!(static N: Cell<u64> = const { Cell::new(0) });
-    N.set(N.get() + 1);
-    let d = glib::user_cache_dir().join(format!("gurim-files/previas/{}-{}.png", std::process::id(), N.get()));
-    let d2 = d.clone();
-    let ok = gio::spawn_blocking(move || std::fs::create_dir_all(d2.parent().unwrap()).is_ok() && isolado::imagem(&c, &m, lado, pagina, &d2)).await.unwrap_or(false);
-    let t = if ok { gdk::Texture::from_filename(&d).ok() } else { None };
-    let _ = std::fs::remove_file(&d);
-    t
+    gio::spawn_blocking(move || isolado::imagem(&c, &m, lado, pagina)).await.ok().flatten()
+}
+
+/// O que há numa pasta: nomes e tipos dos primeiros itens. Pastas vêm antes.
+async fn conteudo_da_pasta(a: &Arq, max: usize) -> (Vec<Arq>, usize) {
+    let Some(c) = a.caminho() else { return (vec![], 0) };
+    let ocultos = super::config::cfg(|c| c.ocultos);
+    let (v, n) = gio::spawn_blocking(move || {
+        let mut v: Vec<(bool, String, std::path::PathBuf)> = std::fs::read_dir(c).into_iter().flatten().flatten().take(20_000)
+            .filter(|e| ocultos || !e.file_name().as_encoded_bytes().starts_with(b".")).map(|e| (!e.file_type().is_ok_and(|t| t.is_dir()), e.file_name().to_string_lossy().to_lowercase(), e.path())).collect();
+        v.sort();
+        let n = v.len();
+        (v.into_iter().take(max).map(|x| x.2).collect::<Vec<_>>(), n)
+    }).await.unwrap_or_default();
+    (v.iter().filter_map(|p| Arq::ler(&gio::File::for_path(p))).collect(), n)
+}
+
+/// Um item pequeno, com miniatura se houver.
+fn miudo(a: &Arq, lado: i32) -> gtk::Stack {
+    let pilha = gtk::Stack::new();
+    let i = gtk::Image::new();
+    if let Some(g) = a.info.icon() { i.set_from_gicon(&g) }
+    i.set_pixel_size(lado);
+    pilha.add_named(&i, Some("i"));
+    let f = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).build();
+    f.set_size_request(lado, lado);
+    pilha.add_named(&f, Some("f"));
+    if let Some(c) = a.caminho().filter(|_| !a.pasta() && super::config::cfg(|c| c.miniaturas)) {
+        let p = pilha.downgrade();
+        isolado::miniatura(&c, &a.file.uri(), &a.mime(), a.modificado(), a.tamanho() as i64, 256, move |t| {
+            f.set_paintable(Some(&t));
+            if let Some(p) = p.upgrade() { p.set_visible_child_name("f") }
+        });
+    }
+    pilha
 }
 
 pub fn par(b: &gtk::Box, k: &str, v: &str) {
@@ -36,7 +63,8 @@ pub fn par(b: &gtk::Box, k: &str, v: &str) {
     t.set_selectable(true);
     t.set_can_focus(false);
     t.set_hexpand(true);
-    t.set_max_width_chars(26);
+    t.set_max_width_chars(60);
+    t.set_width_chars(8);
     l.append(&t);
     b.append(&l);
 }
@@ -56,7 +84,7 @@ impl Info {
     pub fn novo() -> Self {
         let raiz = caixa(gtk::Orientation::Vertical, 0, "prev");
         raiz.set_hexpand(false);
-        raiz.set_width_request(300);
+        raiz.set_width_request(220);
         Info { raiz, vez: Default::default(), atual: Default::default() }
     }
     pub fn mostrar(&self, p: &Rc<Painel>, sel: &[Arq], colunas: bool) {
@@ -70,7 +98,12 @@ impl Info {
         limpar(&self.raiz);
         let cab = caixa(gtk::Orientation::Horizontal, 0, "cab");
         cab.set_margin_start(-10);
-        cab.append(&rotulo(if colunas { "PRÉVIA" } else { "INFORMAÇÕES" }, "mono"));
+        let t = rotulo(if colunas { "PRÉVIA" } else { "INFORMAÇÕES" }, "mono");
+        t.set_hexpand(true);
+        cab.append(&t);
+        let x = botao("window-close", "Ocultar este painel (F11)", |_| { super::config::mudar(|c| c.painel = false); super::atualizar_todas() });
+        x.set_valign(gtk::Align::Center);
+        cab.append(&x);
         self.raiz.append(&cab);
         let corpo = caixa(gtk::Orientation::Vertical, 0, "");
         let rol = gtk::ScrolledWindow::builder().child(&corpo).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
@@ -88,11 +121,18 @@ impl Info {
             l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             l.set_margin_top(12);
             l.set_margin_bottom(8);
-            l.set_max_width_chars(24);
+            l.set_max_width_chars(60);
             corpo.append(&l);
         };
         let [a] = sel else {
-            if sel.is_empty() {
+            if sel.is_empty() && e_pagina(&p.local()) {
+                ic.set_from_gicon(&gio::ThemedIcon::from_names(&[if p.local().has_uri_scheme("rede") { "network-workgroup" } else { "computer" }, "folder"]));
+                ic.set_pixel_size(112);
+                titulo(&nome_do_local(&p.local()));
+                let t = rotulo(if p.local().has_uri_scheme("rede") { "Escolha um aparelho encontrado ou conecte pelo endereço. A senha pode ficar no cofre do sistema." } else { "Clique com o botão direito num disco para verificar, corrigir, otimizar, testar ou formatar." }, "suave");
+                t.set_wrap(true);
+                corpo.append(&t);
+            } else if sel.is_empty() {
                 ic.set_icon_name(Some(if na_lixeira(&p.local()) { "user-trash" } else { "folder" }));
                 titulo(&nome_do_local(&p.local()));
                 par(&corpo, "Itens", &p.total().to_string());
@@ -112,6 +152,7 @@ impl Info {
             Some(i) => ic.set_from_gicon(&i),
             None => ic.set_icon_name(Some("text-x-generic")),
         }
+        ic.set_pixel_size(112);
         titulo(&a.nome());
         par(&corpo, "Tipo", &tipo(&a.mime(), a.pasta()));
         if !a.pasta() {
@@ -135,6 +176,10 @@ impl Info {
             if !a.pasta() {
                 let (p1, a1) = (p.clone(), a.clone());
                 bts.append(&bt("Ver grande", "", move |_| abrir(&p1, &a1)));
+                if a.toca() && a.file.is_native() {
+                    let (p1, a1) = (p.clone(), a.clone());
+                    bts.append(&botao("media-playback-start", "Tocar no mini player", move |_| if let Some(j) = p1.janela() { j.tocar(&p1, &a1) }));
+                }
             }
         }
         self.raiz.append(&bts);
@@ -143,6 +188,28 @@ impl Info {
             // Passar rápido pela lista não abre uma prévia para cada arquivo.
             glib::timeout_future(std::time::Duration::from_millis(120)).await;
             if v.get() != vez {
+                return;
+            }
+            if a.pasta() && a.file.is_native() && !na_lixeira(&a.file) {
+                // Prévia da pasta: o que há dentro, em miniaturas.
+                let (l, n) = conteudo_da_pasta(&a, 12).await;
+                if let (Some(c), true) = (c.upgrade(), v.get() == vez) {
+                    par(&c, "Dentro", &if n == 0 { "Pasta vazia".into() } else { plural(n, "item", "itens") });
+                    let g = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).max_children_per_line(6).min_children_per_line(3).homogeneous(true).row_spacing(6).build();
+                    g.set_margin_top(10);
+                    for x in &l {
+                        let b = caixa(gtk::Orientation::Vertical, 3, "");
+                        b.append(&miudo(x, 52));
+                        let t = rotulo(&x.nome(), "suave");
+                        t.set_halign(gtk::Align::Center);
+                        t.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                        t.set_max_width_chars(9);
+                        b.append(&t);
+                        b.set_tooltip_text(Some(&x.nome()));
+                        g.append(&b);
+                    }
+                    c.append(&g);
+                }
                 return;
             }
             if let Some(t) = figura(&a, 720, 1).await {
@@ -306,7 +373,7 @@ impl Rapida {
                 return gtk::ScrolledWindow::builder().child(&b).build().upcast();
             }
         }
-        if m.starts_with("audio/") {
+        if a.toca() {
             let l = gio::spawn_blocking(move || isolado::midia(&c)).await.unwrap_or_default();
             return self.simples(a, &l);
         }
@@ -319,6 +386,7 @@ impl Rapida {
         let i = gtk::Image::builder().pixel_size(128).build();
         if let Some(g) = a.info.icon() {
             i.set_from_gicon(&g);
+            i.set_pixel_size(128);
         }
         b.append(&i);
         let t = rotulo(&a.nome(), "h2");
