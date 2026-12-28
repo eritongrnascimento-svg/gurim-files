@@ -1,0 +1,13 @@
+[Unit]
+Description=Mostrar na pasta, para os outros programas
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.FileManager1
+ExecStart=/usr/bin/gurim-files --gerente
+# As janelas abertas daqui continuam quando o serviço para.
+KillMode=process
+Slice=session.slice
+Restart=no

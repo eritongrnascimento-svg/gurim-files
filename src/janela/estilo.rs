@@ -4,13 +4,14 @@ use super::config::{cfg, Acabamento, Tema};
 use gtk::prelude::*;
 use std::cell::RefCell;
 
-const ESCURO: &str = "--op:#0A1430;--tx:#e8ecf6;--sv:rgba(232,236,246,.80);--fr:rgba(232,236,246,.64);--c1:rgba(255,255,255,.045);--c2:rgba(255,255,255,.10);--l1:rgba(255,255,255,.09);--l2:rgba(255,255,255,.18);--ac:#F6B800;--a2:rgba(246,184,0,.17);--al:rgba(246,184,0,.6);--sa:#0c1a42;--mn:#121d3d;--er:#ff9a94;--ok:#7fe7b8;--fd:rgba(10,20,48,.76);--dl:#0c1736;";
-const CLARO: &str = "--op:#f3f4f8;--tx:#0c1a42;--sv:rgba(12,26,66,.82);--fr:rgba(12,26,66,.70);--c1:rgba(255,255,255,.70);--c2:rgba(31,63,143,.12);--l1:rgba(12,26,66,.11);--l2:rgba(12,26,66,.24);--ac:#1F3F8F;--a2:rgba(31,63,143,.15);--al:rgba(31,63,143,.55);--sa:#ffffff;--mn:#ffffff;--er:#b3261e;--ok:#1d7a4f;--fd:rgba(243,244,248,.76);--dl:#f3f4f8;";
+const ESCURO: &str = "--op:#0A1430;--tx:#e8ecf6;--sv:rgba(232,236,246,.80);--fr:rgba(232,236,246,.64);--c1:rgba(255,255,255,.045);--c2:rgba(255,255,255,.10);--l1:rgba(255,255,255,.09);--l2:rgba(255,255,255,.18);--ac:#F6B800;--a2:rgba(246,184,0,.17);--al:rgba(246,184,0,.6);--sa:#0c1a42;--mn:#121d3d;--er:#ff9a94;--ok:#7fe7b8;--ev:#ffd0cc;--ov:#b9f5da;--fd:rgba(10,20,48,.76);--dl:#0c1736;";
+const CLARO: &str = "--op:#f3f4f8;--tx:#0c1a42;--sv:rgba(12,26,66,.82);--fr:rgba(12,26,66,.70);--c1:rgba(255,255,255,.70);--c2:rgba(31,63,143,.12);--l1:rgba(12,26,66,.11);--l2:rgba(12,26,66,.24);--ac:#1F3F8F;--a2:rgba(31,63,143,.15);--al:rgba(31,63,143,.55);--sa:#ffffff;--mn:#ffffff;--er:#8c1a14;--ok:#125536;--ev:#6d120d;--ov:#0b3a24;--fd:rgba(243,244,248,.76);--dl:#f3f4f8;";
 
 const CSS: &str = r#"
 window.gf, window.gf * { outline-offset: -2px; }
 window.gf { font-family: Inter, sans-serif; font-size: 13.5px; color: var(--tx); background: var(--op); border-radius: 14px; border: none; }
-window.gf.vidro { background: var(--fd); }
+/* No vidro o papel de parede entra na conta: as letras mais fracas ficam mais fortes. */
+window.gf.vidro { background: var(--fd); --sv: color-mix(in srgb, var(--tx) 92%, transparent); --fr: color-mix(in srgb, var(--tx) 86%, transparent); --er: var(--ev); --ok: var(--ov); }
 window.gf.transl { background: color-mix(in srgb, var(--op) 96%, transparent); }
 window.gf.maximized, window.gf.fullscreen, window.gf.tiled, window.gf.ssd { border-radius: 0; }
 window.gf label { color: inherit; }
@@ -90,6 +91,7 @@ window.gf columnview > header > button { font-family: "JetBrains Mono", monospac
 window.gf columnview > listview > row > cell { padding: 0; border: none; background: none; }
 window.gf .painel-ativo .faixa { background: var(--ac); }
 window.gf .faixa { min-height: 2px; background: transparent; }
+window.gf .admin { padding: 6px 12px; background: color-mix(in srgb, var(--er) 14%, transparent); border-bottom: 1px solid var(--er); }
 window.gf paned > separator { background: var(--l1); min-width: 1px; }
 window.gf paned.divisa > separator { background: var(--l1); min-width: 1px; margin: 0; padding: 0; border: none; }
 window.gf paned.divisa > separator:hover, window.gf paned.divisa > separator:active { background: var(--ac); box-shadow: 0 0 0 1px var(--ac); }

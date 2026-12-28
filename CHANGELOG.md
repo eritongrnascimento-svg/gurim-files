@@ -1,5 +1,13 @@
 # Histórico
 
+## 0.1.0 beta 8 — 28/12/2026
+
+- O programa não fecha mais sozinho. O GTK soltava duas vezes a memória do ícone de uma janela já fechada, e a queda vinha no clique seguinte, quase sempre no do botão direito.
+- “Abrir como administrador”, no botão direito de uma pasta ou do espaço vazio: abre numa aba nova, com a senha do sistema e uma faixa de aviso. Dá para criar, copiar, mover, trocar o nome e apagar. O programa e os aplicativos abertos por ele continuam sem o poder de administrador, e as pastas de que o sistema precisa para ligar não saem do lugar.
+- “Mostrar na pasta” dos navegadores e de outros programas abre o Gurim Files quando ele é o gerenciador padrão. Com outro padrão, abre o outro.
+- O fundo escolhido para a tela de login continua depois de trocar a versão do sistema.
+- Apagar uma pasta cheia num servidor funciona.
+
 ## 0.1.0 beta 7 — 28/12/2026
 
 - Menu do botão direito mais curto: converter, editar, borda, cor, etiqueta, favoritos, terminal, atalho e copiar caminho ficam no submenu “Ações”.

@@ -60,7 +60,8 @@ impl Arq {
         if self.info.has_attribute("time::modified") { self.info.attribute_uint64("time::modified") as i64 } else { 0 }
     }
     pub fn caminho(&self) -> Option<PathBuf> {
-        self.file.path()
+        // De administrador não há caminho: nenhuma outra função do programa mexe nele por engano.
+        self.file.path().filter(|_| !super::admin::e(&self.file))
     }
 }
 
@@ -202,6 +203,7 @@ pub fn limpar(b: &gtk::Box) {
 pub fn nome_do_local(f: &gio::File) -> String {
     match f.uri().as_str() {
         "trash:///" => return "Lixeira".into(),
+        "admin:///" => return "Sistema".into(),
         COMPUTADOR => return "Meu computador".into(),
         REDE => return "Rede".into(),
         _ => {}

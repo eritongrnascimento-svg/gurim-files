@@ -1,5 +1,6 @@
 //! Caixas de diálogo. Em todas, o botão em destaque é a opção que não perde nada.
 use super::acoes;
+use super::admin;
 use super::comum::*;
 use super::isolado;
 use super::operacoes::{self, Resp, Trabalho, Volta};
@@ -371,9 +372,10 @@ pub fn interrompida(i: Interrompida) {
 
 pub fn apagar(a: &[Arq], pai: &gtk::Window) {
     let (w, c) = base("Apagar para sempre?", Some(pai), 520, 260);
-    let lixo = a.iter().any(|a| na_lixeira(&a.file));
+    let adm = a.iter().any(|a| super::admin::e(&a.file));
+    let lixo = adm || a.iter().any(|a| na_lixeira(&a.file));
     let quem = if a.len() == 1 { format!("“{}”", a[0].nome()) } else { format!("{} itens", a.len()) };
-    c.append(&texto(&format!("Você vai apagar {quem}{}.", if lixo { "" } else { " sem passar pela lixeira" }), "suave"));
+    c.append(&texto(&format!("Você vai apagar {quem}{}.", if adm { " como administrador" } else if lixo { "" } else { " sem passar pela lixeira" }), "suave"));
     let k = caixa(gtk::Orientation::Vertical, 3, "cartao perigo");
     k.append(&rotulo("Não dá para desfazer.", "erro"));
     if !lixo {
@@ -450,15 +452,31 @@ fn nome(titulo: &str, pai: &gtk::Window, inicial: &str, antes_da_extensao: bool,
 }
 
 pub fn criar(p: &Rc<Painel>, local: &gio::File, pasta: bool) {
-    let (Some(d), Some(j)) = (local.path(), p.janela()) else { return };
+    let Some(j) = p.janela() else { return };
     let (p, pe) = (p.clone(), format!("Em {}", nome_do_local(local)));
+    if admin::e(local) {
+        let u = local.uri().to_string();
+        return nome(if pasta { "Criar pasta" } else { "Criar arquivo de texto" }, j.win.upcast_ref(), if pasta { "Nova pasta" } else { "Novo texto.txt" }, !pasta, &pe, "Criar", move |n| admin::criar(&u, n, pasta), move |r| ver_admin(&p, &r));
+    }
+    let Some(d) = local.path() else { return };
     nome(if pasta { "Criar pasta" } else { "Criar arquivo de texto" }, j.win.upcast_ref(), if pasta { "Nova pasta" } else { "Novo texto.txt" }, !pasta, &pe, "Criar", move |n| {
         if pasta { motor::criar_pasta(&d, n.as_ref()) } else { motor::criar_arquivo(&d, n.as_ref()) }
     }, move |r| p.destacar(&gio::File::for_path(r)));
 }
 
+/// Relê a pasta de administrador e marca o item: ela não é vigiada, para não pedir a senha sozinha.
+fn ver_admin(p: &Rc<Painel>, r: &std::path::Path) {
+    p.montar();
+    if let Some(f) = admin::de(&gio::File::for_path(r)) { p.destacar(&f) }
+}
+
 pub fn renomear(p: &Rc<Painel>, a: &[Arq]) {
     let Some(j) = p.janela() else { return };
+    if let Some(x) = a.first().filter(|x| admin::e(&x.file)) {
+        if a.len() > 1 { return aviso("Um de cada vez", "Como administrador, troque o nome de um item por vez.") }
+        let (p, u) = (p.clone(), x.file.uri().to_string());
+        return nome("Renomear", j.win.upcast_ref(), &admin::caminho(&x.file).file_name().unwrap_or_default().to_string_lossy(), !x.pasta(), "Se já existir um item com o nome novo, nada é trocado.", "Renomear", move |n| admin::renomear(&u, n), move |r| ver_admin(&p, &r));
+    }
     if a.len() > 1 {
         return renomear_varios(a, j.win.upcast_ref());
     }
@@ -649,13 +667,13 @@ pub fn propriedades(a: &[Arq], pai: &gtk::Window) {
     if so {
         par(&d, "Tipo", &tipo(&um.mime(), um.pasta()));
     }
-    if let Some(p) = um.file.parent().and_then(|p| p.path()) {
+    if let Some(p) = um.file.parent().and_then(|p| admin::comum(&p).path()) {
         par(&d, "Lugar", &p.to_string_lossy());
     }
     let tam = caixa(gtk::Orientation::Vertical, 0, "");
     par(&tam, "Tamanho", "Somando…");
     d.append(&tam);
-    let cam: Vec<PathBuf> = a.iter().filter_map(|a| a.caminho()).collect();
+    let cam: Vec<PathBuf> = a.iter().filter_map(|a| if admin::e(&a.file) { Some(admin::caminho(&a.file)) } else { a.caminho() }).collect();
     let parar = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (p1, c1) = (parar.clone(), cam.clone());
     let tam1 = tam.downgrade();

@@ -1,8 +1,12 @@
 //! Fundo da tela de login (SDDM). A janela só lê daqui; quem grava é o `gurim-files-login`, com a senha de administrador.
 use std::path::{Path, PathBuf};
 
-pub const PASTA: &str = "/var/lib/gurim-files";
-pub const FOTO: &str = "/var/lib/gurim-files/login.jpg";
+/// Fica dentro de uma pasta que o Gurim Update leva para a versão nova do sistema.
+pub const PASTA: &str = "/var/lib/gurim/files-login";
+pub const FOTO: &str = "/var/lib/gurim/files-login/login.jpg";
+/// Lugar usado até a beta 7.
+pub const ANTIGA: &str = "/var/lib/gurim-files";
+pub const FOTO_ANTIGA: &str = "/var/lib/gurim-files/login.jpg";
 pub const LIMITE: u64 = 40 << 20;
 
 /// Valor de uma chave de um arquivo .conf do SDDM. Vale a última vez que ela aparece.
@@ -75,7 +79,7 @@ pub fn tema_em(raiz: &Path) -> Option<PathBuf> {
 
 /// O login está com uma foto posta por aqui?
 pub fn trocado(tema: &Path) -> bool {
-    std::fs::read_to_string(tema.join("theme.conf.user")).is_ok_and(|t| valor(&t, "General", "background").as_deref() == Some(FOTO))
+    std::fs::read_to_string(tema.join("theme.conf.user")).is_ok_and(|t| valor(&t, "General", "background").is_some_and(|v| v == FOTO || v == FOTO_ANTIGA))
 }
 
 /// Percorre os blocos de um JPEG até a imagem e devolve o tamanho. Não decodifica nada.

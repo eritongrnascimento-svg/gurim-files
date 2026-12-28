@@ -55,7 +55,7 @@ pub fn caminhos(f: &[gio::File]) -> Option<Vec<PathBuf>> {
 }
 
 pub fn colar(destino: &gio::File) {
-    let (Some(t), Some(d)) = (gdk::Display::default(), destino.path()) else { return };
+    let (Some(t), Some(d)) = (gdk::Display::default(), Some(destino.clone()).filter(|d| super::admin::e(d) || d.path().is_some())) else { return };
     let c = t.clipboard();
     glib::spawn_future_local(async move {
         let Ok(v) = c.read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT).await else { return };
@@ -70,9 +70,7 @@ pub fn colar(destino: &gio::File) {
                 cortar = s.read_bytes_future(8, glib::Priority::DEFAULT).await.is_ok_and(|b| b.starts_with(b"cut"));
             }
         }
-        if let Some(p) = caminhos(&l.files()) {
-            operacoes::levar(if cortar { Tipo::Mover } else { Tipo::Copiar }, p, d);
-        }
+        operacoes::levar_arquivos(if cortar { Tipo::Mover } else { Tipo::Copiar }, l.files(), &d);
         if cortar {
             // Recortado só cola uma vez.
             let _ = c.set_content(gdk::ContentProvider::NONE);
@@ -86,7 +84,8 @@ pub fn lixeira(a: &[Arq], pai: &gtk::Window) {
     if f.is_empty() {
         return;
     }
-    if f.iter().any(na_lixeira) {
+    // Para o administrador não há lixeira: a pergunta avisa que é para sempre.
+    if f.iter().any(|f| na_lixeira(f) || super::admin::e(f)) {
         return apagar(a, pai);
     }
     let t = plural(f.len(), "item", "itens");
@@ -140,6 +139,7 @@ fn contexto() -> gio::AppLaunchContext {
 }
 
 pub fn abrir_arquivo(a: &Arq, pai: &gtk::Window) {
+    let Some(a) = super::admin::para_abrir(a) else { return };
     let a = &a.certo();
     let m = a.mime();
     // Um atalho de programa (.desktop) sempre abre como texto: o nome e o ícone dele podem mentir.

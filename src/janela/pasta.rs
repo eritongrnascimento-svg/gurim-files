@@ -92,7 +92,8 @@ impl Pasta {
             return;
         }
         // Vigia antes de ler: o que mudar durante a leitura é conferido no fim dela.
-        let v = self.local.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE).ok();
+        // A de administrador não é vigiada: um aviso do sistema pediria a senha de novo, sozinho.
+        let v = (!super::admin::e(&self.local)).then(|| self.local.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE).ok()).flatten();
         if let Some(v) = &v {
             let eu = Rc::downgrade(self);
             v.connect_changed(move |_, a, b, e| {

@@ -1,0 +1,14 @@
+[Unit]
+Description=Fundo da tela de login escolhido no Gurim Files
+ConditionPathExists=|/var/lib/gurim/files-login/login.jpg
+ConditionPathExists=|/var/lib/gurim-files/login.jpg
+After=local-fs.target
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gurim-files-login cuidar
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes

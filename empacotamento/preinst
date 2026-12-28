@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+# “Mostrar na pasta” dos outros programas passa pelo Gurim Files, que repassa ao gerenciador padrão, seja qual for. O arquivo
+# do Dolphin fica guardado e volta quando este programa sai.
+case "$1" in
+install|upgrade)
+    dpkg-divert --package gurim-files --rename --add --divert /usr/share/dbus-1/services/org.kde.dolphin.FileManager1.service.gurim-original /usr/share/dbus-1/services/org.kde.dolphin.FileManager1.service
+    ;;
+esac

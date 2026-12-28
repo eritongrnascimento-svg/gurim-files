@@ -136,7 +136,7 @@ impl Info {
                 ic.set_icon_name(Some(if na_lixeira(&p.local()) { "user-trash" } else { "folder" }));
                 titulo(&nome_do_local(&p.local()));
                 par(&corpo, "Itens", &p.total().to_string());
-                if let Some(c) = p.local().path() {
+                if let Some(c) = super::admin::comum(&p.local()).path() {
                     par(&corpo, "Lugar", &c.to_string_lossy());
                 }
             } else {

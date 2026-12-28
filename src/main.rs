@@ -16,6 +16,7 @@ fn main() -> gtk::glib::ExitCode {
         return gtk::glib::ExitCode::FAILURE;
     }
     match a.first().map(|x| x.as_str()) {
+        Some("--gerente") => return gurim_files::gerente::servir(),
         Some("--portal") => return gurim_files::portal::servir(),
         Some("--escolher") => {
             repintura_completa();
@@ -24,7 +25,13 @@ fn main() -> gtk::glib::ExitCode {
         _ => {}
     }
     repintura_completa();
-    gurim_files::janela::rodar()
+    let pedido = match a.first().map(|x| x.as_str()) {
+        Some("--mostrar") => Some("mostrar"),
+        Some("--pastas") => Some(""),
+        Some("--propriedades") => Some("propriedades"),
+        _ => None,
+    }.map(|como| (a[1..].iter().map(gtk::gio::File::for_commandline_arg).collect::<Vec<_>>(), como)).filter(|p| !p.0.is_empty());
+    gurim_files::janela::rodar(pedido)
 }
 
 /// O GTK 4.22 calcula pequena demais a parte a repintar quando um texto muda, e sobra um risco do texto anterior.

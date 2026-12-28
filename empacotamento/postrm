@@ -2,10 +2,11 @@
 set -e
 # Tirar o programa não muda a tela de login que a pessoa escolheu. Só o purge devolve o fundo original e apaga a foto.
 if [ "$1" = purge ]; then
-    P=/var/lib/gurim-files
+    N=/var/lib/gurim/files-login
+    A=/var/lib/gurim-files
     for c in /usr/share/sddm/themes/*/theme.conf.user; do
         [ ! -L "${c%/*}" ] && [ -f "$c" ] && [ ! -L "$c" ] || continue
-        grep -qx "background=$P/login.jpg" "$c" || continue
+        if grep -qx "background=$N/login.jpg" "$c"; then P=$N; elif grep -qx "background=$A/login.jpg" "$c"; then P=$A; else continue; fi
         t=${c%/*}
         a="$P/antes-${t##*/}.conf"
         if [ -s "$a" ]; then
@@ -16,5 +17,11 @@ if [ "$1" = purge ]; then
         chmod 644 "$c.gurim-novo"
         mv -f "$c.gurim-novo" "$c"
     done
-    rm -rf "$P"
+    rm -rf "$N" "$A"
 fi
+# Devolve ao Dolphin o “Mostrar na pasta” dos outros programas.
+case "$1" in
+remove|abort-install|disappear)
+    dpkg-divert --package gurim-files --rename --remove --divert /usr/share/dbus-1/services/org.kde.dolphin.FileManager1.service.gurim-original /usr/share/dbus-1/services/org.kde.dolphin.FileManager1.service
+    ;;
+esac

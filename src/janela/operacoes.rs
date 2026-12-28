@@ -13,6 +13,8 @@ use std::time::Instant;
 
 pub enum Trabalho {
     Levar(Pedido),
+    /// De ou para uma pasta de administrador, que não tem caminho no sistema.
+    LevarAdmin(Tipo, Vec<gio::File>, gio::File),
     Retomar(Interrompida),
     Lixeira(Vec<gio::File>),
     Apagar(Vec<gio::File>),
@@ -138,6 +140,16 @@ pub fn levar(tipo: Tipo, itens: Vec<PathBuf>, destino: PathBuf) {
     let t = format!("{} {oque} para {onde}", if tipo == Tipo::Copiar { "Copiando" } else { "Movendo" });
     let d = destino.clone();
     por(t, Trabalho::Levar(Pedido { tipo, itens: itens.into_iter().map(Into::into).collect(), destino }), Some(d));
+}
+
+/// Leva arquivos de qualquer lugar, com o motor certo para cada um.
+pub fn levar_arquivos(tipo: Tipo, f: Vec<gio::File>, destino: &gio::File) {
+    if super::admin::e(destino) || f.iter().any(super::admin::e) {
+        let t = format!("{} {} como administrador", if tipo == Tipo::Copiar { "Copiando" } else { "Movendo" }, plural(f.len(), "item", "itens"));
+        if !f.is_empty() { por(t, Trabalho::LevarAdmin(tipo, f, destino.clone()), None) }
+    } else if let (Some(d), Some(c)) = (destino.path(), super::acoes::caminhos(&f)) {
+        levar(tipo, c, d);
+    }
 }
 
 pub fn por(titulo: String, t: Trabalho, destino: Option<PathBuf>) {
@@ -423,7 +435,7 @@ impl Item {
     }
 }
 
-fn erro_gio(e: glib::Error) -> String {
+pub(super) fn erro_gio(e: glib::Error) -> String {
     use gio::IOErrorEnum as E;
     match e.kind::<E>() {
         Some(E::NotSupported) => "Este disco não tem lixeira.".into(),
@@ -448,6 +460,7 @@ fn fazer(t: Trabalho, ctl: &Controle) -> Fim {
             });
             Fim { rel, volta }
         }
+        Trabalho::LevarAdmin(t, l, d) => Fim { rel: super::admin::levar(t, &l, &d, ctl, &mut Ligacao), volta: None },
         Trabalho::Retomar(i) => Fim { rel: retomar(i, ctl, &mut Ligacao), volta: None },
         Trabalho::Lixeira(l) => {
             let (mut rel, mut foi) = (Relatorio::default(), vec![]);
@@ -474,9 +487,9 @@ fn fazer(t: Trabalho, ctl: &Controle) -> Fim {
             rel.erros = e;
             for f in outros {
                 if ctl.cancelado() { break }
-                match f.delete(gio::Cancellable::NONE) {
+                match super::admin::apagar(&f, ctl) {
                     Ok(()) => rel.feitos += 1,
-                    Err(e) => rel.erros.push((nome_de(&f), erro_gio(e))),
+                    Err(e) => rel.erros.push((super::admin::caminho(&f), e)),
                 }
             }
             rel.cancelado = ctl.cancelado();

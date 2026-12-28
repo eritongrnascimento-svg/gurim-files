@@ -245,6 +245,14 @@ impl Painel {
         drop(self.listas.take());
         drop(self.colunas.take());
         let local = self.local();
+        if let Some(x) = self.corpo.prev_sibling().filter(|x| x.has_css_class("admin")) {
+            self.raiz.remove(&x);
+        }
+        if super::admin::e(&local) {
+            let p = self.eu.borrow().clone();
+            let f = super::admin::faixa(move || if let Some(p) = p.upgrade() { p.ir(&super::admin::comum(&p.local())) });
+            self.raiz.insert_child_after(&f, self.corpo.prev_sibling().as_ref());
+        }
         if e_pagina(&local) {
             if let Some(j) = self.janela() {
                 self.corpo.append(&lugares::pagina(&self.rc(), &j));
@@ -311,7 +319,7 @@ impl Painel {
             let (Some(l), Some(a)) = (l1.upgrade(), av.upgrade()) else { return };
             let t = match &l.dir {
                 Some(d) => match d.erro() {
-                    Some(e) if e.matches(gio::IOErrorEnum::PermissionDenied) => "Você não tem permissão para ver esta pasta.".to_string(),
+                    Some(e) if e.matches(gio::IOErrorEnum::PermissionDenied) => if super::admin::e(&l.local) { "A senha de administrador não foi confirmada. Use Atualizar (F5) para tentar de novo." } else { "Você não tem permissão para ver esta pasta. Clique com o botão direito e escolha “Abrir como administrador”." }.to_string(),
                     Some(e) if e.matches(gio::IOErrorEnum::NotFound) => "Esta pasta não existe mais.".into(),
                     Some(e) => e.message().to_string(),
                     None if l.total() > 0 || d.lendo() => String::new(),
@@ -611,7 +619,7 @@ impl Painel {
     // ------------------------------------------------------------ Busca nas subpastas
 
     pub fn buscar(&self, texto: &str) {
-        let Some(raiz) = self.local().path() else { return };
+        let Some(raiz) = self.local().path().filter(|_| !super::admin::e(&self.local())) else { return };
         let alvo = sem_acento(texto);
         if alvo.is_empty() {
             return self.montar();

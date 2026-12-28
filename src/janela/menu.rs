@@ -4,7 +4,7 @@ use super::comum::*;
 use super::config::{cfg, mudar, no_menu, ordem_de, ordenar, Ordem, Soltar};
 use super::operacoes::{self, Trabalho};
 use super::painel::Painel;
-use super::{dialogos, enviar, ia, marcas, papel, servicos, verificar, visao};
+use super::{admin, dialogos, enviar, ia, marcas, papel, servicos, verificar, visao};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::Cell;
@@ -282,10 +282,10 @@ fn passar_clique(w: &gtk::Root, dono: Option<&gtk::Widget>) {
 }
 
 /// Itens que podem sair do menu, com o nome mostrado nas Configurações. Abrir e Propriedades ficam sempre.
-pub const DE_ITENS: [(&str, &str); 18] = [("aba", "Abrir em nova aba"), ("janela", "Abrir em nova janela"), ("lado", "Abrir ao lado"), ("visao", "Visão rápida"), ("tocar", "Tocar no mini player"),
+pub const DE_ITENS: [(&str, &str); 19] = [("admin", "Abrir como administrador"), ("aba", "Abrir em nova aba"), ("janela", "Abrir em nova janela"), ("lado", "Abrir ao lado"), ("visao", "Visão rápida"), ("tocar", "Tocar no mini player"),
     ("recortar", "Recortar"), ("copiar", "Copiar"), ("dentro", "Colar dentro"), ("levar", "Copiar ou mover para"), ("renomear", "Renomear"), ("cor", "Cor"), ("etiqueta", "Etiqueta"),
     ("favorito", "Pôr nos favoritos"), ("papel", "Papel de parede"), ("atalho", "Criar atalho aqui"), ("caminho", "Copiar caminho"), ("lixeira", "Mover para a lixeira"), ("apagar", "Apagar para sempre")];
-pub const DO_VAZIO: [(&str, &str); 9] = [("v-pasta", "Criar pasta"), ("v-texto", "Criar arquivo de texto"), ("v-colar", "Colar"), ("v-desfazer", "Desfazer"), ("v-tudo", "Selecionar tudo"),
+pub const DO_VAZIO: [(&str, &str); 10] = [("v-admin", "Abrir como administrador"), ("v-pasta", "Criar pasta"), ("v-texto", "Criar arquivo de texto"), ("v-colar", "Colar"), ("v-desfazer", "Desfazer"), ("v-tudo", "Selecionar tudo"),
     ("v-ordem", "Ordenar por"), ("v-ocultos", "Mostrar ocultos"), ("v-favorito", "Pôr nos favoritos"), ("v-atualizar", "Atualizar")];
 
 fn personalizar(m: &Menu, w: &gtk::Window) {
@@ -394,6 +394,9 @@ fn com_itens(p: &Rc<Painel>, a: Vec<Arq>, onde: &gtk::Widget, x: f64, y: f64) {
         m.item("document-properties", "Propriedades", "Alt+Enter", move || dialogos::propriedades(&a, w.upcast_ref()));
         return m.abrir(onde, x, y);
     }
+    if admin::e(&um.file) {
+        return de_admin(p, &j, a, onde, x, y);
+    }
     let so = a.len() == 1;
     let gravado = a.iter().all(|a| a.caminho().is_some());
     let (p1, a1) = (p.clone(), a.clone());
@@ -405,6 +408,8 @@ fn com_itens(p: &Rc<Painel>, a: Vec<Arq>, onde: &gtk::Widget, x: f64, y: f64) {
         if no_menu("janela") { m.item("window-new", "Abrir em nova janela", "", move || if let Some(a) = super::app() { super::Janela::nova(&a, &f); }); }
         let (j1, f) = (j.clone(), um.file.clone());
         if no_menu("lado") { m.item("view-split-left-right", "Abrir ao lado", "", move || j1.dividir(Some(&f))); }
+        let (j1, f) = (j.clone(), um.file.clone());
+        if no_menu("admin") && f.is_native() { m.item("escudo", "Abrir como administrador…", "", move || admin::abrir(&j1, &f)); }
     }
     if cfg(|c| c.menu_abrir_com) {
         let (a1, w1) = (a.clone(), w.clone());
@@ -525,6 +530,38 @@ fn com_itens(p: &Rc<Painel>, a: Vec<Arq>, onde: &gtk::Widget, x: f64, y: f64) {
     m.abrir(onde, x, y);
 }
 
+/// Itens de uma pasta aberta como administrador: só o que funciona ali, sem aplicativos nem serviços.
+fn de_admin(p: &Rc<Painel>, j: &Rc<super::Janela>, a: Vec<Arq>, onde: &gtk::Widget, x: f64, y: f64) {
+    let (m, w, um, so) = (Menu::novo(), j.win.clone(), a[0].clone(), a.len() == 1);
+    let (p1, a1) = (p.clone(), a.clone());
+    m.item("document-open", if um.pasta() { "Abrir" } else { "Abrir sem ser administrador" }, "Enter", move || p1.abrir(&a1));
+    if so && um.pasta() {
+        let (j1, f) = (j.clone(), um.file.clone());
+        m.item("tab-new", "Abrir em nova aba", "", move || j1.nova_aba(&f));
+    }
+    m.risco();
+    let a1 = a.clone();
+    m.item("edit-cut", "Recortar", "Ctrl+X", move || acoes::copiar(&a1, true));
+    let a1 = a.clone();
+    m.item("edit-copy", "Copiar", "Ctrl+C", move || acoes::copiar(&a1, false));
+    if so && um.pasta() {
+        let f = um.file.clone();
+        m.item("edit-paste", "Colar dentro", "", move || acoes::colar(&f)).set_sensitive(acoes::pode_colar());
+    }
+    if so {
+        let (p1, a1) = (p.clone(), a.clone());
+        m.item("edit-rename", "Renomear…", "F2", move || dialogos::renomear(&p1, &a1));
+    }
+    let t = a.iter().map(|a| admin::caminho(&a.file).to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n");
+    m.item("edit-copy", "Copiar caminho", "Ctrl+Shift+C", move || acoes::copiar_texto(&t));
+    m.risco();
+    let (a1, w1) = (a.clone(), w.clone());
+    m.item("edit-delete", "Apagar para sempre…", "Shift+Del", move || acoes::apagar(&a1, w1.upcast_ref()));
+    m.risco();
+    m.item("document-properties", "Propriedades", "Alt+Enter", move || dialogos::propriedades(&a, w.upcast_ref()));
+    m.abrir(onde, x, y);
+}
+
 /// Clique no espaço vazio da pasta.
 pub fn fundo(p: &Rc<Painel>, local: &gio::File, onde: &gtk::Widget, x: f64, y: f64) {
     let Some(j) = p.janela() else { return };
@@ -547,6 +584,7 @@ pub fn fundo(p: &Rc<Painel>, local: &gio::File, onde: &gtk::Widget, x: f64, y: f
         m.sub(Some(simbolo("view-sort-ascending")), "Ordenar por", |s| ordem(s, local));
         return m.abrir(onde, x, y);
     }
+    let adm = admin::e(local);
     let (p1, f) = (p.clone(), local.clone());
     if no_menu("v-pasta") { m.item("folder-new", "Criar pasta…", "F10", move || dialogos::criar(&p1, &f, true)); }
     let (p1, f) = (p.clone(), local.clone());
@@ -561,13 +599,13 @@ pub fn fundo(p: &Rc<Painel>, local: &gio::File, onde: &gtk::Widget, x: f64, y: f
     if no_menu("v-ordem") { m.sub(Some(simbolo("view-sort-ascending")), "Ordenar por", |s| ordem(s, local)); }
     let oc = cfg(|c| c.ocultos);
     if no_menu("v-ocultos") { m.marca(oc, "Mostrar ocultos", move || { mudar(|c| c.ocultos = !oc); super::reordenar() }); }
-    if let (true, Some(c)) = (cfg(|c| c.menu_terminal), local.path()) {
+    if let (true, Some(c)) = (cfg(|c| c.menu_terminal) && !adm, local.path()) {
         m.item("utilities-terminal", "Abrir terminal aqui", "F4", move || acoes::terminal(&c));
     }
     let f = local.clone();
     let ja = marcas::favorito(&f);
-    if no_menu("v-favorito") { m.item("estrela", if ja { "Tirar dos favoritos" } else { "Pôr nos favoritos" }, "", move || if ja { marcas::desfavoritar(std::slice::from_ref(&f)) } else { marcas::favoritar(std::slice::from_ref(&f), None) }); }
-    if let Some(a) = Arq::ler(local).filter(|a| a.caminho().is_some()) {
+    if !adm && no_menu("v-favorito") { m.item("estrela", if ja { "Tirar dos favoritos" } else { "Pôr nos favoritos" }, "", move || if ja { marcas::desfavoritar(std::slice::from_ref(&f)) } else { marcas::favoritar(std::slice::from_ref(&f), None) }); }
+    if let Some(a) = Some(local).filter(|_| !adm).and_then(Arq::ler).filter(|a| a.caminho().is_some()) {
         if cfg(|c| c.menu_ia) {
             let l = ia::instaladas();
             let (a1, w1) = (a.clone(), w.clone());
@@ -579,6 +617,12 @@ pub fn fundo(p: &Rc<Painel>, local: &gio::File, onde: &gtk::Widget, x: f64, y: f
             let w1 = w.clone();
             m.item("escudo", "Verificar vírus e defeitos…", "", move || verificar::abrir(std::slice::from_ref(&a), w1.upcast_ref()));
         }
+    }
+    let (j1, p1, f) = (j.clone(), p.clone(), local.clone());
+    if adm {
+        m.item("escudo", "Sair do modo administrador", "", move || p1.ir(&admin::comum(&f)));
+    } else if no_menu("v-admin") && f.is_native() {
+        m.item("escudo", "Abrir como administrador…", "", move || admin::abrir(&j1, &f));
     }
     let p1 = p.clone();
     if no_menu("v-atualizar") { m.item("view-refresh", "Atualizar", "F5", move || p1.montar()); }
@@ -611,16 +655,20 @@ fn mesmo_disco(d: &std::path::Path, f: &[gio::File]) -> bool {
 /// Arquivos soltos em uma pasta. Shift move, Ctrl copia, os dois juntos criam atalho; sem tecla, vale a escolha das
 /// Configurações (de fábrica, perguntar: nada muda de lugar sem querer).
 pub fn soltar(destino: &gio::File, f: Vec<gio::File>, onde: &gtk::Widget, x: f64, y: f64) {
-    let Some(d) = destino.path().filter(|_| !super::escolher::ativo()) else { return };
+    let adm = admin::e(destino) || f.iter().any(admin::e);
+    if super::escolher::ativo() || !adm && destino.path().is_none() {
+        return;
+    }
     if f.is_empty() || f.iter().any(|a| a.equal(destino)) {
         return;
     }
     let daqui = f.iter().all(|a| a.parent().is_some_and(|p| p.equal(destino)));
     let tecla = gdk::Display::default().and_then(|t| t.default_seat()).and_then(|s| s.keyboard()).map(|k| k.modifier_state()).unwrap_or(gdk::ModifierType::empty());
     let (c, s) = (tecla.contains(gdk::ModifierType::CONTROL_MASK), tecla.contains(gdk::ModifierType::SHIFT_MASK));
-    let (d1, f1, dest) = (d.clone(), f.clone(), destino.clone());
+    let (f1, dest) = (f.clone(), destino.clone());
     let fazer = Rc::new(move |t: Option<crate::motor::Tipo>| match t {
-        Some(t) => if let Some(c) = acoes::caminhos(&f1) { operacoes::levar(t, c, d1.clone()) },
+        Some(t) => operacoes::levar_arquivos(t, f1.clone(), &dest),
+        None if adm => {}
         None => acoes::atalhos(&f1, Some(&dest)),
     });
     use crate::motor::Tipo::{Copiar, Mover};
@@ -630,7 +678,7 @@ pub fn soltar(destino: &gio::File, f: Vec<gio::File>, onde: &gtk::Widget, x: f64
         (false, true) if !daqui => return fazer(Some(Mover)),
         // Soltar no mesmo lugar, sem tecla, é desistir.
         _ if daqui => return,
-        _ if cfg(|c| c.soltar == Soltar::Automatico) => return fazer(Some(if mesmo_disco(&d, &f) { Mover } else { Copiar })),
+        _ if cfg(|c| c.soltar == Soltar::Automatico) => return fazer(Some(if !adm && destino.path().is_some_and(|d| mesmo_disco(&d, &f)) { Mover } else { Copiar })),
         _ => {}
     }
     let m = Menu::novo();
@@ -639,7 +687,7 @@ pub fn soltar(destino: &gio::File, f: Vec<gio::File>, onde: &gtk::Widget, x: f64
     m.item("go-next", "Mover para cá", "Shift", move || g(Some(Mover)));
     let g = fazer.clone();
     m.item("edit-copy", "Copiar para cá", "Ctrl", move || g(Some(Copiar)));
-    m.item("link", "Criar atalho aqui", "Ctrl+Shift", move || fazer(None));
+    if !adm { m.item("link", "Criar atalho aqui", "Ctrl+Shift", move || fazer(None)); }
     m.risco();
     m.item("window-close", "Cancelar", "Esc", || {});
     // O arrasto precisa terminar antes: um menu aberto no meio dele se fecha sozinho.

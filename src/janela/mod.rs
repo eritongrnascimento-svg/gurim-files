@@ -1,5 +1,6 @@
 //! A janela principal: barra, abas, lateral, painéis e rodapé.
 mod acoes;
+mod admin;
 mod aparencia;
 mod balao;
 mod comum;
@@ -171,11 +172,29 @@ fn preparar() {
     if let Some(t) = gdk::Display::default() {
         gtk::IconTheme::for_display(&t).add_search_path(icones());
     }
-    gtk::Window::set_default_icon_name("gurim-files");
+    // Sem ícone de janela, de propósito: no Wayland, o GTK 4.22 solta duas vezes a memória dele quando uma janela já fechada
+    // é liberada, e o programa inteiro caía no clique seguinte. A barra e a Dock usam o ícone do arquivo .desktop.
     estilo::iniciar();
 }
 
-pub fn rodar() -> glib::ExitCode {
+/// Abre a pasta de cada item com ele marcado, numa aba da janela em uso ou numa janela nova.
+fn mostrar(app: &gtk::Application, fs: &[gio::File], ver: bool) {
+    let mut pastas: Vec<(gio::File, &gio::File)> = vec![];
+    for f in fs {
+        if let Some(p) = f.parent().filter(|p| !pastas.iter().any(|(x, _)| x.equal(p))) { pastas.push((p, f)) }
+    }
+    for (p, f) in pastas.into_iter().take(12) {
+        let j = match JANELAS.with_borrow(|j| j.iter().find(|j| j.win.is_active()).or(j.last()).cloned()) {
+            Some(j) => { j.nova_aba(&p); j.win.present(); j }
+            None => Janela::nova(app, &p),
+        };
+        j.painel().destacar(f);
+        if let (true, Some(a)) = (ver, Arq::ler(f)) { dialogos::propriedades(&[a], j.win.upcast_ref()) }
+    }
+}
+
+/// `pedido`: o que mostrar e como (`mostrar`, `propriedades` ou vazio), quando outro programa pediu.
+pub fn rodar(pedido: Option<(Vec<gio::File>, &'static str)>) -> glib::ExitCode {
     glib::set_application_name("Gurim Files");
     glib::set_prgname(Some(ID));
     let app = gtk::Application::builder().application_id(ID).flags(gio::ApplicationFlags::HANDLES_OPEN).build();
@@ -196,7 +215,12 @@ pub fn rodar() -> glib::ExitCode {
         }
     });
     let a = abrir.clone();
+    let guardado = Rc::new(RefCell::new(pedido));
+    let g = guardado.clone();
     app.connect_activate(move |app| {
+        if let Some((f, como)) = g.borrow_mut().take() {
+            return app.open(&f, como);
+        }
         let v = inicio();
         a(app, &v[0]);
         if let Some(j) = JANELAS.with_borrow(|j| j.last().cloned()).filter(|_| v.len() > 1) {
@@ -204,8 +228,13 @@ pub fn rodar() -> glib::ExitCode {
             j.ver_aba(0);
         }
     });
-    app.connect_open(move |app, fs, _| {
+    app.connect_open(move |app, fs, como| {
+        if matches!(como, "mostrar" | "propriedades") {
+            return mostrar(app, fs, como == "propriedades");
+        }
         for f in fs {
+            // Só a própria pessoa, pelo menu, abre algo como administrador.
+            let f = &admin::comum(f);
             if e_pagina(f) {
                 abrir(app, f);
                 continue;
@@ -224,7 +253,20 @@ pub fn rodar() -> glib::ExitCode {
             }
         }
     });
-    let r = app.run();
+    let r = if guardado.borrow().is_some() {
+        if let Err(e) = app.register(gio::Cancellable::NONE) {
+            eprintln!("gurim-files: {}", e.message());
+            return glib::ExitCode::FAILURE;
+        }
+        if app.is_remote() {
+            if let Some((f, como)) = guardado.borrow_mut().take() { app.open(&f, como) }
+            if let Some(c) = app.dbus_connection() { let _ = c.flush_sync(gio::Cancellable::NONE); }
+            return glib::ExitCode::SUCCESS;
+        }
+        app.run_with_args::<&str>(&[])
+    } else {
+        app.run()
+    };
     config::terminar();
     r
 }
@@ -816,7 +858,7 @@ impl Janela {
         limpar(&self.faixa_abas);
         for (k, a) in self.abas.borrow().iter().enumerate() {
             let b = caixa(gtk::Orientation::Horizontal, 8, if k == self.atual.get() { "aba on" } else { "aba" });
-            let i = match a.paineis.borrow().first().map(|p| p.local()) { Some(f) if e_pagina(&f) => simbolo(if f.has_uri_scheme("rede") { "network-server" } else { "computador" }), _ => gtk::Image::from_icon_name("folder") };
+            let i = match a.paineis.borrow().first().map(|p| p.local()) { Some(f) if admin::e(&f) => simbolo("escudo"), Some(f) if e_pagina(&f) => simbolo(if f.has_uri_scheme("rede") { "network-server" } else { "computador" }), _ => gtk::Image::from_icon_name("folder") };
             i.set_pixel_size(16);
             b.append(&i);
             let t = a.paineis.borrow().iter().map(|p| nome_do_local(&p.local())).collect::<Vec<_>>().join(" | ");
@@ -902,7 +944,7 @@ impl Janela {
             (K::F3, false, _, false) => self.dividir(None),
             (K::F5, false, _, false) => p.montar(),
             (K::F11, false, _, false) => { virar_painel(); atualizar_todas() }
-            (K::F4, false, _, false) => if let Some(d) = p.local().path() { acoes::terminal(&d) },
+            (K::F4, false, _, false) => if let Some(d) = p.local().path().filter(|_| !admin::e(&p.local())) { acoes::terminal(&d) },
             (K::Left, false, _, true) => p.voltar(),
             (K::Right, false, _, true) => p.avancar(),
             (K::Up, false, _, true) => p.subir(),
@@ -911,7 +953,7 @@ impl Janela {
             (K::c, true, false, false) => acoes::copiar(&p.selecao(), false),
             (K::x, true, false, false) => acoes::copiar(&p.selecao(), true),
             (K::v, true, false, false) => acoes::colar(&p.local()),
-            (K::c, true, true, false) => acoes::copiar_texto(&p.selecao().iter().filter_map(|a| a.caminho()).map(|c| c.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n")),
+            (K::c, true, true, false) => acoes::copiar_texto(&p.selecao().iter().filter_map(|a| if admin::e(&a.file) { Some(admin::caminho(&a.file)) } else { a.caminho() }).map(|c| c.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n")),
             (K::z, true, false, false) => operacoes::desfazer(),
             (K::a, true, false, false) => p.selecionar_tudo(),
             (K::F2, false, _, false) => dialogos::renomear(&p, &p.selecao()),
@@ -919,7 +961,7 @@ impl Janela {
             (K::Delete, false, true, false) => acoes::apagar(&p.selecao(), &w),
             (K::Return, false, false, true) => {
                 let s = p.selecao();
-                if na_pagina { return true }
+                if na_pagina || s.is_empty() && admin::e(&p.local()) { return true }
                 dialogos::propriedades(&if s.is_empty() { Arq::ler(&p.local()).into_iter().collect() } else { s }, &w)
             }
             (K::space, false, false, false) => match &p.selecao()[..] {
