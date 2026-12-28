@@ -1,5 +1,5 @@
 Package: gurim-files
-Version: 0.1.0~beta5
+Version: 0.1.0~beta6
 Section: utils
 Priority: optional
 Architecture: amd64

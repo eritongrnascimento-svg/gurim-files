@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+# Tirar o programa não muda a tela de login que a pessoa escolheu. Só o purge devolve o fundo original e apaga a foto.
+if [ "$1" = purge ]; then
+    P=/var/lib/gurim-files
+    for c in /usr/share/sddm/themes/*/theme.conf.user; do
+        [ ! -L "${c%/*}" ] && [ -f "$c" ] && [ ! -L "$c" ] || continue
+        grep -qx "background=$P/login.jpg" "$c" || continue
+        t=${c%/*}
+        a="$P/antes-${t##*/}.conf"
+        if [ -s "$a" ]; then
+            cp "$a" "$c.gurim-novo"
+        else
+            sed "\\|^background=$P/login.jpg\$|d; /^type=image\$/d" "$c" > "$c.gurim-novo"
+        fi
+        chmod 644 "$c.gurim-novo"
+        mv -f "$c.gurim-novo" "$c"
+    done
+    rm -rf "$P"
+fi

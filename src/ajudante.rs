@@ -29,7 +29,7 @@ pub fn rodar() -> std::process::ExitCode {
         let f = anexo.drain().find_map(|m| if let RecvAncillaryMessage::ScmRights(mut l) = m { l.next() } else { None });
         let (lado, tipo) = (u32::from_le_bytes(pedido[..4].try_into().unwrap()), u32::from_le_bytes(pedido[4..].try_into().unwrap()));
         let r = f.and_then(|f| {
-            std::panic::catch_unwind(|| ler(File::from(f), lado.clamp(16, 2048), tipo)).ok().flatten()
+            std::panic::catch_unwind(|| ler(File::from(f), lado.clamp(16, 3840), tipo)).ok().flatten()
         });
         let (l, a, b) = r.map(|i| { let i = i.into_rgba8(); (i.width(), i.height(), i.into_raw()) }).unwrap_or_default();
         let mut t = Vec::with_capacity(8 + b.len());

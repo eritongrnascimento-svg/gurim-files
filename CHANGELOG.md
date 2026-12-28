@@ -1,5 +1,14 @@
 # Histórico
 
+## 0.1.0 beta 6 — 27/12/2026
+
+- Papel de parede pelo botão direito de uma foto: área de trabalho, tela de bloqueio, tela de login ou nas três de uma vez.
+- A tela de login vale para todas as contas do computador e por isso pede a senha. O mesmo menu devolve o fundo original.
+- Uma foto de pendrive, de outro disco ou da rede é copiada antes para a pasta pessoal: o fundo não some quando ele for retirado.
+- Para a tela de login vai uma versão nova da foto, sem os dados da câmera (lugar, data e aparelho).
+- Botão “Esvaziar a lixeira” no rodapé da Lixeira. Antes só existia no botão direito.
+- O item “Papel de parede” pode ser desligado em Configurações → Menu de contexto.
+
 ## 0.1.0 beta 5 — 27/12/2026
 
 - Janela de abrir e salvar: quando o Gurim Files é o gerenciador padrão, os outros programas usam a janela dele para anexar, enviar e salvar. Vale depois de entrar de novo na sessão. Se ela falhar, ou se o padrão for outro, abre a do Plasma. Dá para desligar em Configurações.

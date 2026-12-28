@@ -305,6 +305,11 @@ pub fn imagem(arquivo: &Path, mime: &str, lado: u32, pagina: u32) -> Option<gdk:
     gerar(&mut AJ.lock().unwrap_or_else(|e| e.into_inner()), arquivo, mime, lado, pagina).map(Bruta::textura)
 }
 
+/// Os pontos da figura, para regravar. Usa um ajudante só para isso: é raro e pesado.
+pub fn bruta(arquivo: &Path, mime: &str, lado: u32) -> Option<Bruta> {
+    gerar(&mut None, arquivo, mime, lado, 1)
+}
+
 /// Texto curto sobre o conteúdo, também lido no isolamento: páginas, duração, lista de um ZIP.
 pub fn paginas(arquivo: &Path) -> Option<u32> {
     let t = rodar(arquivo, 10, 4 << 20, &["/usr/bin/pdfinfo", "{e}"])?;

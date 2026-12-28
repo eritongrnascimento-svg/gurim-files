@@ -4,7 +4,7 @@ use super::comum::*;
 use super::config::{cfg, mudar, no_menu, ordem_de, ordenar, Ordem, Soltar};
 use super::operacoes::{self, Trabalho};
 use super::painel::Painel;
-use super::{dialogos, enviar, ia, marcas, servicos, verificar, visao};
+use super::{dialogos, enviar, ia, marcas, papel, servicos, verificar, visao};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::Cell;
@@ -268,9 +268,9 @@ fn passar_clique(w: &gtk::Root, dono: Option<&gtk::Widget>) {
 }
 
 /// Itens que podem sair do menu, com o nome mostrado nas Configurações. Abrir e Propriedades ficam sempre.
-pub const DE_ITENS: [(&str, &str); 17] = [("aba", "Abrir em nova aba"), ("janela", "Abrir em nova janela"), ("lado", "Abrir ao lado"), ("visao", "Visão rápida"), ("tocar", "Tocar no mini player"),
+pub const DE_ITENS: [(&str, &str); 18] = [("aba", "Abrir em nova aba"), ("janela", "Abrir em nova janela"), ("lado", "Abrir ao lado"), ("visao", "Visão rápida"), ("tocar", "Tocar no mini player"),
     ("recortar", "Recortar"), ("copiar", "Copiar"), ("dentro", "Colar dentro"), ("levar", "Copiar ou mover para"), ("renomear", "Renomear"), ("cor", "Cor"), ("etiqueta", "Etiqueta"),
-    ("favorito", "Pôr nos favoritos"), ("atalho", "Criar atalho aqui"), ("caminho", "Copiar caminho"), ("lixeira", "Mover para a lixeira"), ("apagar", "Apagar para sempre")];
+    ("favorito", "Pôr nos favoritos"), ("papel", "Papel de parede"), ("atalho", "Criar atalho aqui"), ("caminho", "Copiar caminho"), ("lixeira", "Mover para a lixeira"), ("apagar", "Apagar para sempre")];
 pub const DO_VAZIO: [(&str, &str); 9] = [("v-pasta", "Criar pasta"), ("v-texto", "Criar arquivo de texto"), ("v-colar", "Colar"), ("v-desfazer", "Desfazer"), ("v-tudo", "Selecionar tudo"),
     ("v-ordem", "Ordenar por"), ("v-ocultos", "Mostrar ocultos"), ("v-favorito", "Pôr nos favoritos"), ("v-atualizar", "Atualizar")];
 
@@ -435,6 +435,10 @@ fn com_itens(p: &Rc<Painel>, a: Vec<Arq>, onde: &gtk::Widget, x: f64, y: f64) {
     if gravado && cfg(|c| c.menu_enviar) {
         let a1 = a.clone();
         m.sub(Some(simbolo("compartilhar")), "Compartilhar", move |s| enviar::menu(s, &a1));
+    }
+    if so && no_menu("papel") && papel::serve(&um) {
+        let a1 = um.clone();
+        m.sub(Some(simbolo("folder-pictures")), "Papel de parede", move |s| papel::menu(s, &a1));
     }
     if cfg(|c| c.menu_gurim) {
         let a1 = a.clone();

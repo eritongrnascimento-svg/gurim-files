@@ -2,4 +2,5 @@
 pub mod ajudante;
 pub mod motor;
 pub mod janela;
+pub mod login;
 pub mod portal;

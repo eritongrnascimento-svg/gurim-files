@@ -19,6 +19,7 @@ mod marcas;
 mod menu;
 mod operacoes;
 mod painel;
+mod papel;
 mod pasta;
 mod preferencias;
 mod servicos;
@@ -81,6 +82,7 @@ pub struct Janela {
     copia: lateral::Copia,
     recado: Cell<u64>,
     zoom: gtk::Scale,
+    esvaziar: gtk::Button,
     divisa: [gtk::Paned; 2],
     /// Largura da janela na última vez que a divisa da direita foi posta: serve para saber se quem mexeu foi a pessoa.
     base_info: Cell<i32>,
@@ -259,6 +261,7 @@ impl Janela {
             busca: caixa(gtk::Orientation::Horizontal, 10, "barra"), procurar: gtk::Entry::builder().placeholder_text("Procurar nesta pasta").hexpand(true).build(),
             fundo: gtk::CheckButton::with_label("Procurar também nas subpastas"), lateral: lateral::Lateral::nova(), info: visao::Info::novo(),
             pe: rotulo("", ""), livre: rotulo("", ""), copia: lateral::Copia::nova(), recado: Cell::new(0),
+            esvaziar: bt("Esvaziar a lixeira", "", |b| if let Some(w) = b.root().and_downcast::<gtk::Window>() { dialogos::esvaziar(&w) }),
             zoom: gtk::Scale::with_range(gtk::Orientation::Horizontal, 48.0, 176.0, 8.0),
             divisa: [gtk::Paned::new(gtk::Orientation::Horizontal), gtk::Paned::new(gtk::Orientation::Horizontal)], base_info: Cell::new(0),
             olho: botao("painel-direito", "Mostrar ou ocultar o painel de informações (F11)", |_| { virar_painel(); atualizar_todas() }),
@@ -454,6 +457,10 @@ impl Janela {
             }
         });
         r.append(&self.pe);
+        self.esvaziar.set_valign(gtk::Align::Center);
+        self.esvaziar.set_visible(false);
+        self.esvaziar.add_css_class("baixo");
+        r.append(&self.esvaziar);
         r.append(&self.zoom);
         r.append(&self.livre);
         v.append(&r);
@@ -715,6 +722,7 @@ impl Janela {
         marcar(&self.formas, match forma { Exibicao::Icones => 0, Exibicao::Compacto => 1, _ => 2 });
         self.formas.set_visible(modo == Modo::Tradicional);
         self.zoom.set_visible(modo == Modo::Tradicional && forma == Exibicao::Icones);
+        self.esvaziar.set_visible(self.escolha.is_none() && na_lixeira(&local) && p.total() > 0);
         self.migalhas(&local);
         if self.escolha.is_none() {
             self.desenhar_abas();

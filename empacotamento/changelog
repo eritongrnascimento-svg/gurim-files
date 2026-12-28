@@ -1,3 +1,15 @@
+gurim-files (0.1.0~beta6) unstable; urgency=medium
+
+  * Papel de parede no menu do botão direito de uma foto: área de trabalho,
+    tela de bloqueio, tela de login ou nas três de uma vez.
+  * A tela de login pede a senha, porque vale para todas as contas, e pode
+    voltar ao fundo original pelo mesmo menu.
+  * Botão “Esvaziar a lixeira” no rodapé da Lixeira.
+  * Foto de pendrive, de outro disco ou da rede é copiada para a pasta
+    pessoal antes, para o fundo não sumir quando ele for retirado.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sun, 27 Dec 2026 23:30:00 -0300
+
 gurim-files (0.1.0~beta5) unstable; urgency=medium
 
   * Quando o Gurim Files é o gerenciador de arquivos padrão, a janela de

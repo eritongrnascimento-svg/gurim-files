@@ -38,6 +38,7 @@ Os dois têm abas, tela dividida, visão rápida (barra de espaço), etiquetas, 
 - **Verificação** de vírus (com o ClamAV, se instalado), de arquivos com defeito e de programas disfarçados de documento.
 - **Ordenação** por nome, datas, tipo, extensão, tamanho, etiqueta, dono ou permissões: uma só para todas as pastas ou uma para cada pasta.
 - **Cópias à vista:** fechar a janela da cópia não cancela nada; o andamento continua na lateral.
+- **Papel de parede** pelo botão direito de uma foto: área de trabalho, tela de bloqueio e tela de login (esta pede a senha).
 - **Menu de contexto** que você personaliza, com compartilhar, cores, favoritos, as ações instaladas no sistema e a inteligência artificial que você já tiver no computador. Nada é enviado a uma IA sem você escolher.
 
 ## Como os arquivos são protegidos

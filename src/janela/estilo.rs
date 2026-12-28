@@ -34,6 +34,7 @@ window.gf button.bt { font-family: "JetBrains Mono", monospace; font-size: 11.5p
 window.gf button.bt.pri { background: var(--ac); color: var(--sa); border-color: var(--ac); }
 window.gf button.bt.pri:hover { background: color-mix(in srgb, var(--ac) 88%, white); color: var(--sa); }
 window.gf button.bt.perigo { border-color: var(--er); color: var(--er); }
+window.gf button.bt.baixo { min-height: 16px; padding: 2px 10px; font-size: 10.5px; }
 
 window.gf .cam { min-height: 32px; border: 1px solid var(--l2); border-radius: 4px; background: var(--c1); padding: 0 6px; }
 window.gf .cam button { padding: 3px 5px; color: var(--sv); }
