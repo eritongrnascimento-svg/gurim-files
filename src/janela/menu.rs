@@ -75,6 +75,10 @@ fn garantir_clique(pop: &gtk::Popover) {
     });
     pop.add_controller(e);
 }
+/// A caixa com as linhas de um menu (popover → rolagem → moldura → caixa).
+fn linhas(p: &gtk::Popover) -> Option<gtk::Box> {
+    p.child().and_downcast::<gtk::ScrolledWindow>()?.child().and_downcast::<gtk::Viewport>()?.child().and_downcast()
+}
 /// Fecha os submenus abertos deste menu, menos um.
 fn fechar_subs(c: &gtk::Box, menos: Option<&gtk::Popover>) {
     let mut f = c.first_child();
@@ -82,6 +86,8 @@ fn fechar_subs(c: &gtk::Box, menos: Option<&gtk::Popover>) {
         let mut g = x.first_child();
         while let Some(y) = g {
             if let Some(o) = y.downcast_ref::<gtk::Popover>().filter(|o| Some(*o) != menos && o.is_visible()) {
+                // Primeiro os de dentro: um submenu não pode ficar aberto sem o menu de onde saiu.
+                if let Some(c) = linhas(o) { fechar_subs(&c, None) }
                 o.popdown();
             }
             g = y.next_sibling();
@@ -189,6 +195,11 @@ impl Menu {
         let b = self.botao(ic, t, "›");
         let m = Menu::novo();
         montar(&m);
+        m.sem_risco_no_fim();
+        // Tudo o que iria nele foi desligado nas Configurações.
+        if m.caixa.first_child().is_none() {
+            return self.caixa.remove(&b);
+        }
         m.pop.set_parent(&b);
         // Um submenu que segurasse o ponteiro engoliria o próximo clique no menu de fora. Quem cuida do clique fora é o
         // menu principal, e os submenus fecham junto com ele.
@@ -214,10 +225,13 @@ impl Menu {
         let p = m.pop.clone();
         b.connect_destroy(move |_| if p.parent().is_some() { p.unparent() });
     }
-    pub fn abrir(self, onde: &gtk::Widget, x: f64, y: f64) {
+    fn sem_risco_no_fim(&self) {
         if let Some(s) = self.caixa.last_child().filter(|c| c.is::<gtk::Separator>()) {
             self.caixa.remove(&s);
         }
+    }
+    pub fn abrir(self, onde: &gtk::Widget, x: f64, y: f64) {
+        self.sem_risco_no_fim();
         // Preso à janela, e não ao item: a lista pode se refazer com o menu aberto.
         let (mut pai, mut pt) = (onde.clone(), (x, y));
         if let Some(c) = onde.root().and_downcast::<gtk::Window>().and_then(|w| w.child()) {
@@ -440,10 +454,53 @@ fn com_itens(p: &Rc<Painel>, a: Vec<Arq>, onde: &gtk::Widget, x: f64, y: f64) {
         let a1 = um.clone();
         m.sub(Some(simbolo("folder-pictures")), "Papel de parede", move |s| papel::menu(s, &a1));
     }
-    if cfg(|c| c.menu_gurim) {
-        let a1 = a.clone();
-        servicos::por_no_menu(&m, &a1);
-    }
+    let servs = if cfg(|c| c.menu_gurim) { servicos::por_no_menu(&m, &a) } else { Default::default() };
+    let (a0, um0) = (a.clone(), um.clone());
+    m.sub(Some(simbolo("tools-wizard")), "Ações", move |m| {
+        let (a, um) = (a0, um0);
+        servicos::nas_acoes(m, servs);
+        m.risco();
+        if cfg(|c| c.menu_marcar) && gravado {
+            let a1 = a.clone();
+            if no_menu("cor") { m.sub(Some(simbolo("pincel")), "Cor", move |s| {
+                let agora = marcas::cor_de(&a1[0]);
+                for (n, t, c) in marcas::CORES {
+                    let a = a1.clone();
+                    let b = s.com_imagem(None, t, if agora == Some(c) { "✓" } else { "" }, move || marcas::colorir(&a, n));
+                    if let Some(l) = b.child().and_downcast::<gtk::Box>() {
+                        if let Some(f) = l.first_child() { l.remove(&f) }
+                        let q = caixa(gtk::Orientation::Horizontal, 0, "");
+                        q.set_size_request(17, -1);
+                        q.append(&marcas::bolinha(c, 14));
+                        l.prepend(&q);
+                    }
+                }
+                s.risco();
+                s.item("window-close", "Sem cor", "", move || marcas::colorir(&a1, "")).set_sensitive(agora.is_some());
+            }); }
+            let a1 = a.clone();
+            if no_menu("etiqueta") { m.sub(Some(simbolo("bookmark-new")), "Etiqueta", move |s| {
+                for (n, _) in ETIQUETAS {
+                    let a = a1.clone();
+                    s.marca(a.iter().all(|a| acoes::etiquetas(a).iter().any(|t| t == n)), n, move || acoes::etiquetar(&a, n));
+                }
+            }); }
+        }
+        let f: Vec<_> = a.iter().map(|a| a.file.clone()).collect();
+        let ja = f.iter().all(marcas::favorito);
+        if no_menu("favorito") { m.item("estrela", if ja { "Tirar dos favoritos" } else { "Pôr nos favoritos" }, "", move || if ja { marcas::desfavoritar(&f) } else { marcas::favoritar(&f, None) }); }
+        if so && um.pasta() {
+            if let (true, Some(c)) = (cfg(|c| c.menu_terminal), um.caminho()) {
+                m.item("utilities-terminal", "Abrir terminal aqui", "F4", move || acoes::terminal(&c));
+            }
+        }
+        if gravado && no_menu("atalho") {
+            let a1 = a.clone();
+            m.item("link", "Criar atalho aqui", "", move || acoes::atalhos(&a1.iter().map(|a| a.file.clone()).collect::<Vec<_>>(), None));
+        }
+        let t = a.iter().map(|a| a.caminho().map(|c| c.to_string_lossy().into_owned()).unwrap_or_else(|| a.file.uri().into())).collect::<Vec<_>>().join("\n");
+        if no_menu("caminho") { m.item("edit-copy", "Copiar caminho", "Ctrl+Shift+C", move || acoes::copiar_texto(&t)); }
+    });
     if gravado && cfg(|c| c.menu_ia) {
         let (a1, w1) = (a.clone(), w.clone());
         let l = ia::instaladas();
@@ -456,55 +513,15 @@ fn com_itens(p: &Rc<Painel>, a: Vec<Arq>, onde: &gtk::Widget, x: f64, y: f64) {
         m.item("escudo", "Verificar vírus e defeitos…", "", move || verificar::abrir(&a1, w1.upcast_ref()));
     }
     m.risco();
-    if cfg(|c| c.menu_marcar) && gravado {
-        let a1 = a.clone();
-        if no_menu("cor") { m.sub(Some(simbolo("pincel")), "Cor", move |s| {
-            let agora = marcas::cor_de(&a1[0]);
-            for (n, t, c) in marcas::CORES {
-                let a = a1.clone();
-                let b = s.com_imagem(None, t, if agora == Some(c) { "✓" } else { "" }, move || marcas::colorir(&a, n));
-                if let Some(l) = b.child().and_downcast::<gtk::Box>() {
-                    if let Some(f) = l.first_child() { l.remove(&f) }
-                    let q = caixa(gtk::Orientation::Horizontal, 0, "");
-                    q.set_size_request(17, -1);
-                    q.append(&marcas::bolinha(c, 14));
-                    l.prepend(&q);
-                }
-            }
-            s.risco();
-            s.item("window-close", "Sem cor", "", move || marcas::colorir(&a1, "")).set_sensitive(agora.is_some());
-        }); }
-        let a1 = a.clone();
-        if no_menu("etiqueta") { m.sub(Some(simbolo("bookmark-new")), "Etiqueta", move |s| {
-            for (n, _) in ETIQUETAS {
-                let a = a1.clone();
-                s.marca(a.iter().all(|a| acoes::etiquetas(a).iter().any(|t| t == n)), n, move || acoes::etiquetar(&a, n));
-            }
-        }); }
-    }
-    let f: Vec<_> = a.iter().map(|a| a.file.clone()).collect();
-    let ja = f.iter().all(marcas::favorito);
-    if no_menu("favorito") { m.item("estrela", if ja { "Tirar dos favoritos" } else { "Pôr nos favoritos" }, "", move || if ja { marcas::desfavoritar(&f) } else { marcas::favoritar(&f, None) }); }
-    if so && um.pasta() {
-        if let (true, Some(c)) = (cfg(|c| c.menu_terminal), um.caminho()) {
-            m.item("utilities-terminal", "Abrir terminal aqui", "F4", move || acoes::terminal(&c));
-        }
-    }
-    if gravado && no_menu("atalho") {
-        let a1 = a.clone();
-        m.item("link", "Criar atalho aqui", "", move || acoes::atalhos(&a1.iter().map(|a| a.file.clone()).collect::<Vec<_>>(), None));
-    }
-    let t = a.iter().map(|a| a.caminho().map(|c| c.to_string_lossy().into_owned()).unwrap_or_else(|| a.file.uri().into())).collect::<Vec<_>>().join("\n");
-    if no_menu("caminho") { m.item("edit-copy", "Copiar caminho", "Ctrl+Shift+C", move || acoes::copiar_texto(&t)); }
-    m.risco();
     let (a1, w1) = (a.clone(), w.clone());
     if no_menu("lixeira") { m.item("user-trash", "Mover para a lixeira", "Del", move || acoes::lixeira(&a1, w1.upcast_ref())); }
     let (a1, w1) = (a.clone(), w.clone());
     if no_menu("apagar") { m.item("edit-delete", "Apagar para sempre…", "Shift+Del", move || acoes::apagar(&a1, w1.upcast_ref())); }
     m.risco();
     let w1 = w.clone();
-    m.item("document-properties", "Propriedades", "Alt+Enter", move || dialogos::propriedades(&a, w1.upcast_ref()));
     personalizar(&m, w.upcast_ref());
+    // Sempre a última opção, em qualquer menu.
+    m.item("document-properties", "Propriedades", "Alt+Enter", move || dialogos::propriedades(&a, w1.upcast_ref()));
     m.abrir(onde, x, y);
 }
 
@@ -568,8 +585,9 @@ pub fn fundo(p: &Rc<Painel>, local: &gio::File, onde: &gtk::Widget, x: f64, y: f
     m.risco();
     let f = local.clone();
     let w1 = w.clone();
-    m.item("document-properties", "Propriedades da pasta", "", move || if let Some(a) = Arq::ler(&f) { dialogos::propriedades(&[a], w1.upcast_ref()) });
     personalizar(&m, w.upcast_ref());
+    // Sempre a última opção, em qualquer menu.
+    m.item("document-properties", "Propriedades da pasta", "", move || if let Some(a) = Arq::ler(&f) { dialogos::propriedades(&[a], w1.upcast_ref()) });
     m.abrir(onde, x, y);
 }
 

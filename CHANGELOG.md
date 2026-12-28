@@ -1,5 +1,10 @@
 # Histórico
 
+## 0.1.0 beta 7 — 28/12/2026
+
+- Menu do botão direito mais curto: converter, editar, borda, cor, etiqueta, favoritos, terminal, atalho e copiar caminho ficam no submenu “Ações”.
+- “Propriedades” é sempre a última opção do menu.
+
 ## 0.1.0 beta 6 — 27/12/2026
 
 - Papel de parede pelo botão direito de uma foto: área de trabalho, tela de bloqueio, tela de login ou nas três de uma vez.

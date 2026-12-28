@@ -1,3 +1,11 @@
+gurim-files (0.1.0~beta7) unstable; urgency=medium
+
+  * Menu do botão direito mais curto: converter, editar, borda, cor, etiqueta,
+    favoritos, terminal, atalho e copiar caminho ficam no submenu “Ações”.
+  * “Propriedades” é sempre a última opção do menu.
+
+ -- Gurim OS <contato@gurimos.cloud>  Mon, 28 Dec 2026 11:00:00 -0300
+
 gurim-files (0.1.0~beta6) unstable; urgency=medium
 
   * Papel de parede no menu do botão direito de uma foto: área de trabalho,

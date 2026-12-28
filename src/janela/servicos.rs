@@ -14,6 +14,8 @@ struct Servico {
     icone: String,
     gurim: bool,
     topo: bool,
+    /// Mexe no conteúdo (converter, editar, borda): vai para o submenu Ações.
+    muda: bool,
     acoes: Vec<(String, String, String)>,
 }
 
@@ -57,7 +59,7 @@ fn ler(a: &[Arq]) -> Vec<Servico> {
         }).collect();
         if !acoes.is_empty() {
             let nome = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            v.push(Servico { grupo: l(g, "X-KDE-Submenu"), icone: s(g, "Icon"), gurim: nome.starts_with("gurim-"), topo: s(g, "X-KDE-Priority") == "TopLevel", acoes });
+            v.push(Servico { grupo: l(g, "X-KDE-Submenu"), icone: s(g, "Icon"), gurim: nome.starts_with("gurim-"), muda: ["gurim-imagens", "gurim-videos", "gurim-audio"].iter().any(|x| nome.starts_with(x)), topo: s(g, "X-KDE-Priority") == "TopLevel", acoes });
         }
     }
     v
@@ -124,30 +126,43 @@ pub fn todos() -> Vec<(String, String)> {
     v
 }
 
-pub fn por_no_menu(m: &Menu, a: &[Arq]) {
+/// Ações que ficam para o submenu Ações, com os arquivos escolhidos.
+#[derive(Default)]
+pub struct Resto(Vec<Servico>, Vec<Arq>);
+
+fn por(m: &Menu, s: Servico, a: &[Arq]) {
+    let itens = |m: &Menu, acoes: Vec<(String, String, String)>| {
+        for (n, i, e) in acoes {
+            let a = a.to_vec();
+            m.com_imagem(icone(&i), &n, "", move || rodar(&e, &a));
+        }
+    };
+    if s.grupo.is_empty() { itens(m, s.acoes) } else { m.sub(icone(&s.icone), &s.grupo, move |x| itens(x, s.acoes)) }
+}
+
+/// Põe no menu o que leva o arquivo a outro lugar (celular, pendrive, compactar, extrair) e devolve o resto.
+pub fn por_no_menu(m: &Menu, a: &[Arq]) -> Resto {
     if a.iter().any(|a| a.caminho().is_none()) {
-        return;
+        return Resto::default();
     }
     let mut v = ler(a);
     v.sort_by_key(|s| (!s.gurim, !s.topo));
-    let por = |m: &Menu, s: Servico| {
-        let itens = |m: &Menu, acoes: Vec<(String, String, String)>| {
-            for (n, i, e) in acoes {
-                let a = a.to_vec();
-                m.com_imagem(icone(&i), &n, "", move || rodar(&e, &a));
-            }
-        };
-        if s.grupo.is_empty() { itens(m, s.acoes) } else { m.sub(icone(&s.icone), &s.grupo, move |x| itens(x, s.acoes)) }
-    };
-    let (g, o): (Vec<_>, Vec<_>) = v.into_iter().partition(|s| s.gurim);
+    let (g, o): (Vec<_>, Vec<_>) = v.into_iter().partition(|s| s.gurim && !s.muda);
     if !g.is_empty() {
         m.rotulo("Gurim");
-        g.into_iter().for_each(|s| por(m, s));
-    }
-    if !o.is_empty() {
-        m.sub(icone("system-run"), "Mais ações", |x| o.into_iter().for_each(|s| por(x, s)));
+        g.into_iter().for_each(|s| por(m, s, a));
     }
     m.risco();
+    Resto(o, a.to_vec())
+}
+
+/// Converter, editar e borda; as ações de outros programas vão num grupo só.
+pub fn nas_acoes(m: &Menu, Resto(v, a): Resto) {
+    let (g, o): (Vec<_>, Vec<_>) = v.into_iter().partition(|s| s.gurim);
+    g.into_iter().for_each(|s| por(m, s, &a));
+    if !o.is_empty() {
+        m.sub(icone("system-run"), "De outros programas", |x| o.into_iter().for_each(|s| por(x, s, &a)));
+    }
 }
 
 #[cfg(test)]
