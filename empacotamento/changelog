@@ -1,3 +1,23 @@
+gurim-files (0.1.0~beta5) unstable; urgency=medium
+
+  * Quando o Gurim Files é o gerenciador de arquivos padrão, a janela de
+    abrir e salvar dos outros programas também é a dele: anexar no
+    navegador, enviar vídeo, salvar como. Vale depois de entrar de novo na
+    sessão e pode ser desligada nas Configurações.
+  * O menu do botão direito não trava mais com o disco ocupado: a gravação
+    das preferências, de nomes, cores e etiquetas saiu da linha da janela.
+  * Passar o mouse por um item com submenu não faz mais o próximo clique se
+    perder.
+  * Todos os discos aparecem: os registrados no /etc/fstab, os sem formato, os
+    de rede ligados pelo sistema e também se o serviço do GNOME parar.
+  * Disco com Windows hibernado abre só para leitura, com aviso, e “Corrigir”
+    não mexe nele. Nada mexe num disco enquanto há cópia em andamento.
+  * Disco registrado para ligar com o PC não pode ser formatado por aqui.
+  * Clicar num espaço vazio desfaz a seleção, também entre os ícones.
+  * Limite para as miniaturas guardadas na memória.
+
+ -- Gurim OS <contato@gurimos.cloud>  Sun, 27 Dec 2026 17:00:00 -0300
+
 gurim-files (0.1.0~beta4) unstable; urgency=medium
 
   * O menu do botão direito abre inteiro na tela, sem barra de rolagem, e

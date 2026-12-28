@@ -155,6 +155,7 @@ pub fn abrir(pai: &gtk::Window, pagina: &str) {
             }
         });
         linha(&modos, "Abrir pastas com o Gurim Files", "Desligado, as pastas abrem no gerenciador do sistema.", &k);
+        chave(&modos, "Também na janela de abrir e salvar", "Ao anexar ou salvar em outros programas, se o Gurim Files for o padrão.", c.escolher, |c, v| c.escolher = v, || {});
     }
 
     let ap = caixa(gtk::Orientation::Vertical, 0, "cartao");

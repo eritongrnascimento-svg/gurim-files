@@ -7,7 +7,7 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use glib::variant::ObjectPath;
 use glib::Variant;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ const S: &str = "org.freedesktop.UDisks2";
 type Props = HashMap<String, Variant>;
 type Objetos = HashMap<ObjectPath, HashMap<String, Props>>;
 
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct Disco {
     pub obj: String,
     pub unidade: String,
@@ -35,6 +35,27 @@ pub struct Disco {
     /// Faz parte do disco onde o sistema está. Nunca pode ser formatado por aqui.
     pub sistema: bool,
     pub cripto: bool,
+    /// Registrado no /etc/fstab ou no crypttab: o computador conta com ele para ligar.
+    pub fixo: bool,
+    /// O aparelho trancado de onde este saiu, quando foi aberto com senha.
+    pub base: String,
+    /// Deve aparecer para a pessoa.
+    pub mostra: bool,
+}
+impl Disco {
+    /// Onde a pessoa encontra os arquivos dele.
+    pub fn lugar(&self) -> Option<&PathBuf> {
+        self.onde.iter().find(|p| lugar_comum(p))
+    }
+    /// Disco inteiro sem nada que o sistema reconheça: novo, ou com um formato de outro sistema.
+    pub fn cru(&self) -> bool {
+        self.fs.is_empty()
+    }
+}
+/// Um lugar da pessoa, e não uma peça do sistema.
+pub fn lugar_comum(p: &Path) -> bool {
+    !["/", "/home", "/opt", "/srv"].iter().any(|x| p == Path::new(x))
+        && (p.starts_with("/run/media") || !["/boot", "/efi", "/usr", "/var", "/etc", "/root", "/snap", "/run", "/sys", "/proc", "/dev", "/tmp"].iter().any(|x| p.starts_with(x)))
 }
 
 fn txt(p: &Props, k: &str) -> String {
@@ -65,6 +86,8 @@ fn montar(o: &Objetos) -> Vec<Disco> {
         }
         String::new()
     };
+    let tem = |i: &HashMap<String, Props>, n: &str| i.contains_key(&format!("org.freedesktop.UDisks2.{n}"));
+    let bases: Vec<String> = o.values().filter_map(|i| i.get("org.freedesktop.UDisks2.Block")).map(|b| txt(b, "CryptoBackingDevice")).filter(|x| x.len() > 1).collect();
     let mut v = vec![];
     let (mut do_so, mut duvida) = (vec![], false);
     for (c, i) in o {
@@ -78,11 +101,29 @@ fn montar(o: &Objetos) -> Vec<Disco> {
         }
         let d = o.iter().find(|(k, _)| k.as_str() == un).and_then(|(_, i)| i.get("org.freedesktop.UDisks2.Drive"));
         let g = |k: &str| d.map(|d| txt(d, k)).unwrap_or_default();
+        // Conferido chave por chave: “x-gvfs-hide” é o pedido de quem montou o computador para não mostrar o disco.
+        let conf: Vec<(String, Props)> = b.get("Configuration").and_then(|v| v.get()).unwrap_or_default();
+        let campo = |k: &str| conf.iter().filter_map(|(_, p)| p.get(k).and_then(|v| v.get::<Vec<u8>>())).map(|x| bin(&x)).collect::<Vec<_>>();
+        let escondido = campo("opts").iter().any(|x| x.to_string_lossy().split(',').any(|x| x == "x-gvfs-hide"));
+        let (uso, fs, aparelho) = (txt(b, "IdUsage"), txt(b, "IdType"), b.get("Device").and_then(|v| v.get::<Vec<u8>>()).map(|x| bin(&x).to_string_lossy().into_owned()).unwrap_or_default());
+        let tam: u64 = b.get("Size").and_then(|v| v.get()).unwrap_or(0);
+        let mostra = !escondido && !onde.iter().any(|p| p == Path::new("/")) && if onde.is_empty() {
+            !sim(b, "HintIgnore") && tam > 0 && campo("dir").iter().all(|p| lugar_comum(p)) && match uso.as_str() {
+                "filesystem" => !fs.ends_with("_member"),
+                "crypto" => !bases.iter().any(|x| x == c.as_str()),
+                // Peças de RAID e LVM têm uso próprio e ficam de fora.
+                "" => fs.is_empty() && d.is_some() && !aparelho.starts_with("/dev/sr") && !tem(i, "PartitionTable") && !tem(i, "Partition"),
+                _ => false,
+            }
+        } else {
+            onde.iter().any(|p| lugar_comum(p))
+        };
         v.push(Disco {
-            obj: c.as_str().into(), dev: b.get("Device").and_then(|v| v.get::<Vec<u8>>()).map(|x| bin(&x).to_string_lossy().into_owned()).unwrap_or_default(), nome: limpo(&txt(b, "IdLabel")), fs: txt(b, "IdType"), uuid: txt(b, "IdUUID"),
-            tamanho: b.get("Size").and_then(|v| v.get()).unwrap_or(0), onde, modelo: limpo(format!("{} {}", g("Vendor"), g("Model")).trim()), serie: limpo(&g("Serial")),
+            fixo: !conf.is_empty(), mostra, base: bloco(&txt(b, "CryptoBackingDevice")).and_then(|b| b.get("Device")).and_then(|v| v.get::<Vec<u8>>()).map(|x| bin(&x).to_string_lossy().into_owned()).unwrap_or_default(),
+            obj: c.as_str().into(), dev: aparelho, nome: limpo(&txt(b, "IdLabel")), fs, uuid: txt(b, "IdUUID"),
+            tamanho: tam, onde, modelo: limpo(format!("{} {}", g("Vendor"), g("Model")).trim()), serie: limpo(&g("Serial")),
             ssd: d.is_some_and(|d| d.get("RotationRate").and_then(|v| v.get::<i32>()) == Some(0)), tira: d.is_some_and(|d| sim(d, "Removable") || txt(d, "ConnectionBus") == "usb"),
-            so_leitura: sim(b, "ReadOnly"), sistema: false, cripto: i.contains_key("org.freedesktop.UDisks2.Encrypted"), unidade: un,
+            so_leitura: sim(b, "ReadOnly"), sistema: false, cripto: tem(i, "Encrypted"), unidade: un,
         });
     }
     for d in &mut v {
@@ -105,6 +146,79 @@ pub async fn todos() -> Vec<Disco> {
         .and_then(|v| v.child_value(0).get::<Objetos>()).map(|o| montar(&o)).unwrap_or_default()
 }
 
+thread_local! {
+    static LISTA: RefCell<Vec<Disco>> = const { RefCell::new(vec![]) };
+    static REDE: RefCell<Vec<PathBuf>> = const { RefCell::new(vec![]) };
+    static VEZ: Cell<u32> = const { Cell::new(0) };
+}
+/// Os discos que o sistema conhece, como estavam no último aviso dele.
+pub fn conhecidos() -> Vec<Disco> {
+    LISTA.with_borrow(|l| l.clone())
+}
+/// Pastas de rede e de nuvem ligadas pelo sistema (fstab, rclone, sshfs).
+pub fn de_rede() -> Vec<PathBuf> {
+    REDE.with_borrow(|l| l.clone())
+}
+/// Lê de /proc/self/mountinfo o que não é disco: rede, nuvem e ZFS. O segundo valor diz se é rede.
+fn ligados(t: &str) -> Vec<(PathBuf, bool)> {
+    let mut v: Vec<(PathBuf, bool)> = t.lines().filter_map(|l| {
+        let (a, b) = l.split_once(" - ")?;
+        let fs = b.split(' ').next()?;
+        let rede = ["nfs", "nfs4", "cifs", "smb3", "ceph", "glusterfs", "davfs", "fuse.sshfs", "fuse.rclone", "fuse.davfs2", "fuse.glusterfs", "fuse.s3fs"].contains(&fs);
+        if !rede && !["zfs", "bcachefs", "fuse.mergerfs", "virtiofs", "9p"].contains(&fs) { return None }
+        // Espaços e barras vêm escritos em octal.
+        let mut p = vec![];
+        let c = a.split(' ').nth(4)?.as_bytes();
+        let mut i = 0;
+        while i < c.len() {
+            let o = (c[i] == b'\\').then(|| c.get(i + 1..i + 4)).flatten().and_then(|x| std::str::from_utf8(x).ok()).and_then(|x| u8::from_str_radix(x, 8).ok());
+            p.push(o.unwrap_or(c[i]));
+            i += if o.is_some() { 4 } else { 1 };
+        }
+        Some((bin(&p), rede)).filter(|(p, _)| lugar_comum(p))
+    }).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+pub fn outros() -> Vec<(PathBuf, bool)> {
+    std::fs::read_to_string("/proc/self/mountinfo").map(|t| ligados(&t)).unwrap_or_default()
+}
+
+/// Lê tudo de novo e só refaz a tela quando algo mudou de verdade.
+fn reler() {
+    let n = VEZ.get() + 1;
+    VEZ.set(n);
+    // Ligar um disco gera uma rajada de avisos: junta todos num só.
+    glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
+        if VEZ.get() != n { return }
+        glib::spawn_future_local(async move {
+            let mut v = todos().await;
+            v.sort_by(|a, b| a.dev.cmp(&b.dev));
+            let rede: Vec<PathBuf> = outros().into_iter().filter(|x| x.1).map(|x| x.0).collect();
+            if REDE.replace(rede.clone()) != rede || LISTA.replace(v.clone()) != v {
+                super::lateral::externos();
+                super::refazer_laterais();
+                super::paginas();
+            }
+        });
+    });
+}
+/// Acompanha o serviço de discos: tudo o que é ligado, tirado, montado ou formatado chega por aqui.
+pub fn acompanhar() {
+    REDE.set(outros().into_iter().filter(|x| x.1).map(|x| x.0).collect());
+    reler();
+    glib::spawn_future_local(async {
+        let Ok(c) = barramento().await else { return };
+        for (i, m) in [("org.freedesktop.DBus.ObjectManager", "InterfacesAdded"), ("org.freedesktop.DBus.ObjectManager", "InterfacesRemoved"), ("org.freedesktop.DBus.Properties", "PropertiesChanged")] {
+            std::mem::forget(c.subscribe_to_signal(Some(S), Some(i), Some(m), None, None, gio::DBusSignalFlags::NONE, |_| reler()));
+        }
+        // O serviço pode cair e voltar.
+        std::mem::forget(c.subscribe_to_signal(Some("org.freedesktop.DBus"), Some("org.freedesktop.DBus"), Some("NameOwnerChanged"), None, Some(S), gio::DBusSignalFlags::NONE, |_| reler()));
+        reler();
+    });
+}
+
 /// O disco montado neste lugar, ou o de mesmo aparelho.
 pub async fn achar(local: Option<PathBuf>, dev: Option<String>) -> Option<Disco> {
     todos().await.into_iter().find(|d| dev.as_ref().is_some_and(|x| *x == d.dev) || local.as_ref().is_some_and(|l| d.onde.contains(l)))
@@ -113,10 +227,17 @@ pub async fn achar(local: Option<PathBuf>, dev: Option<String>) -> Option<Disco>
 fn opcoes() -> Props {
     Props::new()
 }
-fn explicar(e: &glib::Error) -> String {
+const SEM_PERMISSAO: &str = "A permissão não foi dada.";
+pub fn explicar(e: &glib::Error) -> String {
     let m = e.message();
+    if m.contains("passphrase") || m.contains("Failed to activate device") {
+        return "A senha não foi aceita. Tente de novo.".into();
+    }
     if m.contains("NotAuthorized") || m.contains("Not authorized") || m.contains("dismissed") {
-        return "A permissão não foi dada.".into();
+        return SEM_PERMISSAO.into();
+    }
+    if ["wrong fs type", "bad superblock", "can't read superblock", "Structure needs cleaning"].iter().any(|x| m.contains(x)) {
+        return "O sistema de arquivos deste disco parece ter erros. Nada foi mudado. Use “Verificar erros” no botão direito. Se o disco faz barulho ou some sozinho, copie antes o que é importante.".into();
     }
     if m.contains("target is busy") || m.contains("DeviceBusy") {
         return "O disco está em uso. Feche os programas e as pastas abertas nele e tente de novo.".into();
@@ -135,6 +256,83 @@ async fn conectar(d: &Disco) -> Result<PathBuf, glib::Error> {
     Ok(v.child_value(0).get::<String>().unwrap_or_default().into())
 }
 
+const WINDOWS: &str = "O Windows foi desligado pela metade (inicialização rápida ou hibernação), ou o disco precisa de conserto. Gravar nele agora poderia estragar arquivos.\n\nPara usar normalmente, ligue o Windows e escolha Reiniciar. Enquanto isso, dá para ver e copiar os arquivos sem mudar nada.\n\nSe este disco não é usado para ligar o Windows, use “Corrigir erros” no botão direito dele.";
+/// Conecta e abre. Um disco do Windows que ficou hibernado não pode ser gravado sem risco: aí só a leitura é oferecida.
+pub fn abrir(d: Disco, j: &Rc<Janela>) {
+    let j = j.clone();
+    if d.cru() {
+        return dialogos::aviso("Disco sem formato conhecido", &format!("O computador encontrou este disco ({}{}), mas não reconhece o que há nele. Ele pode ser novo, ou ter arquivos de outro sistema.\n\nSe for novo, use “Formatar” no botão direito. Se tiver arquivos, não formate.",
+            tamanho(d.tamanho), if d.modelo.is_empty() { String::new() } else { format!(", {}", d.modelo) }));
+    }
+    if d.cripto {
+        return destrancar(d, &j);
+    }
+    glib::spawn_future_local(async move {
+        let ir = |p: PathBuf| {
+            let preso = !d.so_leitura && rustix::fs::statvfs(&p).is_ok_and(|s| s.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY));
+            j.painel().ir(&gio::File::for_path(p));
+            if preso && d.fs.starts_with("ntfs") {
+                dialogos::aviso("Disco aberto só para leitura", WINDOWS);
+            } else if preso {
+                super::recado("Disco aberto só para leitura.");
+            }
+        };
+        // Pode ter sido conectado por outro programa neste meio-tempo.
+        if let Some(p) = achar(None, Some(d.dev.clone())).await.and_then(|d| d.lugar().cloned()) { return ir(p) }
+        let e = match conectar(&d).await { Ok(p) => return ir(p), Err(e) => e };
+        let t = explicar(&e);
+        if !d.fs.starts_with("ntfs") || t == SEM_PERMISSAO {
+            return dialogos::aviso("Não consegui conectar o disco", &t);
+        }
+        let j1 = j.clone();
+        dialogos::perguntar(j.win.upcast_ref(), "Este disco precisa de cuidado", WINDOWS,
+            "Abrir só para leitura", "pri", move || {
+            let (d, j) = (d.clone(), j1.clone());
+            glib::spawn_future_local(async move {
+                let o = Props::from([("options".to_string(), "ro".to_variant())]);
+                match chamar(&d.obj, "org.freedesktop.UDisks2.Filesystem", "Mount", Some((o,).to_variant()), true).await {
+                    Ok(v) => {
+                        j.painel().ir(&gio::File::for_path(v.child_value(0).get::<String>().unwrap_or_default()));
+                        super::recado("Disco aberto só para leitura.");
+                    }
+                    Err(e) => dialogos::aviso("Não consegui conectar o disco", &explicar(&e)),
+                }
+            });
+        });
+    });
+}
+/// Abre um disco com senha. Ela vai direto para o serviço de discos e não fica guardada.
+fn destrancar(d: Disco, j: &Rc<Janela>) {
+    let (w, c) = dialogos::base("Disco com senha", Some(j.win.upcast_ref()), 480, 200);
+    c.append(&rotulo(&format!("“{}” está trancado. Escreva a senha dele.", nome_de(&d)), "suave"));
+    let s = gtk::PasswordEntry::builder().show_peek_icon(true).activates_default(true).build();
+    c.append(&s);
+    let p = caixa(gtk::Orientation::Horizontal, 8, "");
+    p.set_halign(gtk::Align::End);
+    let w1 = w.clone();
+    p.append(&bt("Cancelar", "", move |_| w1.close()));
+    let (w1, j, s1) = (w.clone(), j.clone(), s.clone());
+    let b = bt("Abrir", "pri", move |_| {
+        let (d, j, t) = (d.clone(), j.clone(), s1.text().to_string());
+        w1.close();
+        glib::spawn_future_local(async move {
+            match chamar(&d.obj, "org.freedesktop.UDisks2.Encrypted", "Unlock", Some((t, opcoes()).to_variant()), true).await {
+                Ok(v) => {
+                    let o = v.child_value(0).get::<ObjectPath>().map(|o| o.as_str().to_string());
+                    match todos().await.into_iter().find(|x| Some(&x.obj) == o.as_ref()) { Some(x) => abrir(x, &j), None => reler() }
+                }
+                Err(e) if explicar(&e) == SEM_PERMISSAO => dialogos::aviso("Disco com senha", SEM_PERMISSAO),
+                Err(_) => dialogos::aviso("Disco com senha", "Não abriu. Confira a senha e tente de novo."),
+            }
+        });
+    });
+    p.append(&b);
+    c.append(&p);
+    w.set_default_widget(Some(&b));
+    w.present();
+    s.grab_focus();
+}
+
 /// Sai das pastas do disco, para ele poder ser solto.
 fn sair(d: &Disco) {
     for p in &d.onde {
@@ -144,7 +342,7 @@ fn sair(d: &Disco) {
 }
 
 pub fn nome_de(d: &Disco) -> String {
-    if d.onde.iter().any(|p| p == Path::new("/")) { "Sistema".into() } else if !d.nome.is_empty() { d.nome.clone() } else { format!("Disco de {}", tamanho(d.tamanho)) }
+    if d.onde.iter().any(|p| p == Path::new("/")) { "Sistema".into() } else if !d.nome.is_empty() { d.nome.clone() } else if d.cru() { format!("Disco sem formato ({})", tamanho(d.tamanho)) } else { format!("Disco de {}", tamanho(d.tamanho)) }
 }
 
 /// Janela com o que está acontecendo. Devolve o rótulo e a caixa de botões.
@@ -172,8 +370,39 @@ fn terminou(w: &gtk::Window, titulo: &str, t: &str) {
     super::refazer_laterais();
 }
 
+const MUDOU: &str = "Este não é mais o mesmo disco, ou ele foi retirado. Nada foi mudado.";
+/// O disco como está agora, se ainda for o mesmo de quando o menu abriu.
+async fn o_mesmo(d: &Disco) -> Option<Disco> {
+    todos().await.into_iter().find(|a| (&a.obj, &a.serie, &a.uuid, a.tamanho, &a.dev) == (&d.obj, &d.serie, &d.uuid, d.tamanho, &d.dev))
+}
+/// Nada mexe num disco enquanto há arquivos sendo gravados.
+fn gravando() -> bool {
+    let s = super::operacoes::ocupado();
+    if s { dialogos::aviso("Espere a operação terminar", "Há arquivos sendo gravados. Tente de novo quando a fila acabar.") }
+    s
+}
+
+const HIBERNADO: &str = "O Windows está hibernado neste disco, e mexer nele agora poderia estragar o Windows. Nada foi mudado. Ligue o Windows, escolha Reiniciar e tente de novo.";
+/// O Windows guardou a memória neste disco? Olha só para leitura. O reparo do sistema recusa esses discos, mas já depois
+/// de gravar neles, por isso a pergunta vem antes.
+async fn hibernado(d: &Disco) -> Result<bool, glib::Error> {
+    let o = Props::from([("options".to_string(), "ro".to_variant())]);
+    let v = chamar(&d.obj, "org.freedesktop.UDisks2.Filesystem", "Mount", Some((o,).to_variant()), true).await?;
+    let p = PathBuf::from(v.child_value(0).get::<String>().unwrap_or_default());
+    let h = gio::spawn_blocking(move || std::fs::read_dir(&p).map(|l| l.flatten().any(|e| {
+        e.file_name().eq_ignore_ascii_case("hiberfil.sys") && {
+            let mut b = [0u8; 4];
+            // Se não der para ler, vale como hibernado.
+            std::fs::File::open(e.path()).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).is_err_and(|e| e.kind() != std::io::ErrorKind::UnexpectedEof) || b.eq_ignore_ascii_case(b"hibr")
+        }
+    })).unwrap_or(true)).await.unwrap_or(true);
+    chamar(&d.obj, "org.freedesktop.UDisks2.Filesystem", "Unmount", Some((opcoes(),).to_variant()), true).await?;
+    Ok(h)
+}
+
 /// Verifica ou corrige o sistema de arquivos. O disco é solto antes e volta depois.
-fn conferir(d: Disco, corrigir: bool, j: gtk::Window) {
+pub fn conferir(d: Disco, corrigir: bool, j: gtk::Window) {
+    if gravando() { return }
     let t = if corrigir { "Corrigir o disco" } else { "Verificar o disco" };
     let n = nome_de(&d);
     dialogos::perguntar(&j.clone(), t, &format!("“{n}” será desconectado por alguns minutos para {}. Feche os arquivos abertos nele.{}", if corrigir { "corrigir os erros" } else { "ser conferido. Nada é mudado" },
@@ -191,27 +420,29 @@ fn conferir(d: Disco, corrigir: bool, j: gtk::Window) {
             if let Some(f) = falta {
                 return dialogos::aviso(t, &f);
             }
+            let Some(d) = o_mesmo(&d).await.filter(|_| !gravando()) else { return dialogos::aviso(t, MUDOU) };
             let (w, l, _b) = trabalho(t, &j);
             l.set_label(&format!("Trabalhando em “{}”. Não tire o disco nem desligue o computador.", nome_de(&d)));
             sair(&d);
             let estava = !d.onde.is_empty();
-            let r = async { desmontar(&d).await?; chamar(&d.obj, "org.freedesktop.UDisks2.Filesystem", metodo, Some((opcoes(),).to_variant()), true).await }.await;
-            if estava {
-                let _ = conectar(&d).await;
-            }
+            let r = async { desmontar(&d).await?; if corrigir && d.fs.starts_with("ntfs") && hibernado(&d).await? { return Err(glib::Error::new(gio::IOErrorEnum::Failed, HIBERNADO)) } chamar(&d.obj, "org.freedesktop.UDisks2.Filesystem", metodo, Some((opcoes(),).to_variant()), true).await }.await;
+            // Solto pela metade ou não, tenta devolver como estava e conta se não der.
+            let volta = if estava && o_mesmo(&d).await.is_some_and(|d| d.onde.is_empty()) { conectar(&d).await.is_ok() } else { true };
             let bom = r.as_ref().ok().and_then(|v| v.child_value(0).get::<bool>());
-            terminou(&w, t, &match (r, bom) {
+            let fim = match (r, bom) {
                 (Err(e), _) => explicar(&e),
                 (_, Some(true)) if corrigir => "Pronto. O disco foi corrigido e está em ordem.".into(),
                 (_, Some(true)) => "Nenhum erro encontrado neste disco.".into(),
                 _ if corrigir => "Nem todos os erros puderam ser corrigidos. Copie o que é importante para outro disco.".into(),
                 _ => "Foram encontrados erros. Use “Corrigir” no menu do disco, depois de copiar o que é importante.".to_string(),
-            });
+            };
+            terminou(&w, t, &if volta { fim } else { format!("{fim}\n\nO disco não voltou a ser conectado. Clique nele na lateral para abrir.") });
         });
     });
 }
 
 fn formatar(d: Disco, j: gtk::Window) {
+    if gravando() { return }
     let (w, c) = dialogos::base("Formatar o disco", Some(&j), 560, 440);
     let k = caixa(gtk::Orientation::Vertical, 3, "cartao perigo");
     k.append(&rotulo("Formatar apaga tudo o que está neste disco.", "erro"));
@@ -244,10 +475,8 @@ fn formatar(d: Disco, j: gtk::Window) {
         glib::spawn_future_local(async move {
             const T: &str = "Formatar o disco";
             // Confere de novo agora: outro disco pode ter tomado o lugar deste desde que o menu abriu.
-            let Some(a) = todos().await.into_iter().find(|x| x.obj == d.obj) else { return dialogos::aviso(T, "O disco foi retirado. Nada foi mudado.") };
-            if a.sistema || a.so_leitura || (&a.serie, &a.uuid, a.tamanho, &a.dev) != (&d.serie, &d.uuid, d.tamanho, &d.dev) {
-                return dialogos::aviso(T, "Este não é mais o mesmo disco, ou ele faz parte do sistema. Nada foi mudado.");
-            }
+            let Some(a) = o_mesmo(&d).await.filter(|a| !a.sistema && !a.fixo && !a.so_leitura) else { return dialogos::aviso(T, MUDOU) };
+            if gravando() { return }
             let (w, l, _b) = trabalho(T, &j);
             l.set_label("Formatando. Não tire o disco nem desligue o computador.");
             sair(&a);
@@ -457,6 +686,9 @@ pub fn propriedades(d: Disco, j: &gtk::Window) {
 
 /// Menu do botão direito num disco da lateral ou de “Meu computador”.
 pub fn menu(j: &Rc<Janela>, local: Option<PathBuf>, dev: Option<String>, m: Option<gio::Mount>, onde: gtk::Widget, x: f64, y: f64) {
+    if super::escolher::ativo() {
+        return;
+    }
     let j = j.clone();
     glib::spawn_future_local(async move {
         let d = achar(local.clone(), dev).await;
@@ -469,11 +701,15 @@ pub fn menu(j: &Rc<Janela>, local: Option<PathBuf>, dev: Option<String>, m: Opti
             k.item("document-open", "Abrir", "", move || j1.painel().ir(&f1));
             let j1 = j.clone();
             k.item("tab-new", "Abrir em nova aba", "", move || j1.nova_aba(&f));
-        } else if let Some(d) = d.clone().filter(|d| !d.cripto && !d.fs.is_empty()) {
+        } else if let Some(d) = d.clone().filter(|d| !d.cru()) {
             let j1 = j.clone();
             k.item("document-open", "Conectar e abrir", "", move || {
-                let (d, j) = (d.clone(), j1.clone());
-                glib::spawn_future_local(async move { match conectar(&d).await { Ok(p) => j.painel().ir(&gio::File::for_path(p)), Err(e) => dialogos::aviso("Não consegui conectar o disco", &explicar(&e)) } });
+                abrir(d.clone(), &j1);
+            });
+        }
+        if let Some(d) = d.clone().filter(|d| m.is_none() && !d.onde.is_empty() && !d.onde.iter().any(|p| do_sistema_op(p))) {
+            k.item("media-eject", "Desconectar com segurança", "", move || {
+                soltar_direto(&d);
             });
         }
         if let Some(m) = m.filter(|m| (m.can_unmount() || m.can_eject()) && !d.as_ref().is_some_and(|d| d.onde.iter().any(|p| do_sistema_op(p)))) {
@@ -484,9 +720,9 @@ pub fn menu(j: &Rc<Janela>, local: Option<PathBuf>, dev: Option<String>, m: Opti
             let vivo = d.onde.iter().any(|p| do_sistema_op(p));
             k.risco();
             let (d1, w1) = (d.clone(), w.clone());
-            k.item("dialog-ok-apply", if vivo { "Verificar erros (disco em uso pelo sistema)" } else { "Verificar erros…" }, "", move || conferir(d1.clone(), false, w1.clone())).set_sensitive(!vivo && !d.fs.is_empty());
+            k.item("dialog-ok-apply", if vivo { "Verificar erros (disco em uso pelo sistema)" } else { "Verificar erros…" }, "", move || conferir(d1.clone(), false, w1.clone())).set_sensitive(!vivo && !d.cru() && !d.cripto);
             let (d1, w1) = (d.clone(), w.clone());
-            k.item("ferramenta", "Corrigir erros…", "", move || conferir(d1.clone(), true, w1.clone())).set_sensitive(!vivo && !d.so_leitura && !d.fs.is_empty());
+            k.item("ferramenta", "Corrigir erros…", "", move || conferir(d1.clone(), true, w1.clone())).set_sensitive(!vivo && !d.so_leitura && !d.cru() && !d.cripto);
             let (d1, w1) = (d.clone(), w.clone());
             k.item("velocimetro", "Otimizar", "", move || otimizar(d1.clone(), w1.clone())).set_sensitive(!d.onde.is_empty() && !d.so_leitura);
             let (d1, w1) = (d.clone(), w.clone());
@@ -496,11 +732,25 @@ pub fn menu(j: &Rc<Janela>, local: Option<PathBuf>, dev: Option<String>, m: Opti
                 k.item("utilities-terminal", "Abrir terminal aqui", "", move || acoes::terminal(&p));
             }
             let (d1, w1) = (d.clone(), w.clone());
-            k.item("edit-delete", if d.sistema { "Formatar (bloqueado: disco do sistema)" } else { "Formatar…" }, "", move || formatar(d1.clone(), w1.clone())).set_sensitive(!d.sistema && !d.so_leitura);
+            k.item("edit-delete", if d.sistema { "Formatar (bloqueado: disco do sistema)" } else if d.fixo { "Formatar (bloqueado: registrado para ligar com o PC)" } else { "Formatar…" }, "", move || formatar(d1.clone(), w1.clone())).set_sensitive(!d.sistema && !d.fixo && !d.so_leitura);
             k.risco();
             k.item("document-properties", "Propriedades", "", move || propriedades(d.clone(), &w));
         }
         k.abrir(&onde, x, y);
+    });
+}
+
+/// Solta um disco pelo serviço de discos. De um pendrive com várias partições, solta todas: só assim ele pode ser tirado.
+pub fn soltar_direto(d: &Disco) {
+    if gravando() { return }
+    let d = d.clone();
+    glib::spawn_future_local(async move {
+        let v: Vec<Disco> = todos().await.into_iter().filter(|x| !x.onde.is_empty() && (x.obj == d.obj || d.tira && !d.unidade.is_empty() && x.unidade == d.unidade)).collect();
+        for x in &v {
+            sair(x);
+            if let Err(e) = desmontar(x).await { return dialogos::aviso("Ainda está em uso", &explicar(&e)) }
+        }
+        super::recado(&if d.tira { format!("Pode tirar “{}” com segurança.", nome_de(&d)) } else { format!("“{}” desconectado.", nome_de(&d)) });
     });
 }
 
@@ -531,6 +781,8 @@ mod testes {
         b.insert("CryptoBackingDevice".into(), ObjectPath::try_from(cripto).unwrap().to_variant());
         b.insert("Device".into(), format!("/dev/{n}\0").as_bytes().to_vec().to_variant());
         b.insert("IdUsage".into(), "filesystem".to_variant());
+        b.insert("IdType".into(), "ext4".to_variant());
+        b.insert("Size".into(), (1u64 << 30).to_variant());
         let mut i = HashMap::from([("org.freedesktop.UDisks2.Block".to_string(), b)]);
         if !montado.is_empty() {
             i.insert("org.freedesktop.UDisks2.Filesystem".into(), HashMap::from([("MountPoints".to_string(), vec![format!("{montado}\0").into_bytes()].to_variant())]));
@@ -540,6 +792,41 @@ mod testes {
     fn unidade(o: &mut Objetos, n: &str, usb: bool) {
         let d = Props::from([("Removable".to_string(), usb.to_variant())]);
         o.insert(ObjectPath::try_from(n).unwrap(), HashMap::from([("org.freedesktop.UDisks2.Drive".to_string(), d)]));
+    }
+
+    #[test]
+    fn quem_aparece() {
+        let mut o = Objetos::new();
+        unidade(&mut o, "/d/a", false);
+        unidade(&mut o, "/d/b", false);
+        for (n, m) in [("raiz", "/"), ("efi", "/boot/efi"), ("casa", "/home"), ("mnt", "/mnt/dados"), ("solto", "/jogos"), ("pessoa", "/home/x/HD"), ("srv", "/srv/dados"), ("media", "/run/media/x/A"), ("docker", "/var/lib/docker"), ("livre", "")] {
+            bloco(&mut o, n, if m == "/" { "/d/a" } else { "/d/b" }, m, "/");
+        }
+        let mexe = |o: &mut Objetos, n: &str, k: &str, v: Variant| { o.get_mut(&ObjectPath::try_from(format!("/b/{n}")).unwrap()).unwrap().get_mut("org.freedesktop.UDisks2.Block").unwrap().insert(k.into(), v); };
+        for n in ["trancado", "aberto", "novo", "raid", "oculto", "zfs"] { bloco(&mut o, n, "/d/b", "", "/") }
+        bloco(&mut o, "claro", "/", "", "/b/aberto");
+        for n in ["trancado", "aberto"] { mexe(&mut o, n, "IdUsage", "crypto".to_variant()) }
+        mexe(&mut o, "novo", "IdUsage", "".to_variant());
+        mexe(&mut o, "novo", "IdType", "".to_variant());
+        mexe(&mut o, "raid", "IdUsage", "raid".to_variant());
+        mexe(&mut o, "zfs", "IdType", "zfs_member".to_variant());
+        mexe(&mut o, "oculto", "HintIgnore", true.to_variant());
+        let mut v: Vec<String> = montar(&o).into_iter().filter(|d| d.mostra).map(|d| d.dev[5..].into()).collect();
+        v.sort();
+        assert_eq!(v, ["claro", "livre", "media", "mnt", "novo", "pessoa", "solto", "srv", "trancado"]);
+        // Quem depende do fstab para ligar aparece, mas é marcado.
+        let c = vec![("fstab".to_string(), Props::from([("dir".to_string(), b"/mnt/dados\0".to_vec().to_variant()), ("opts".to_string(), b"defaults\0".to_vec().to_variant())]))];
+        mexe(&mut o, "livre", "Configuration", c.to_variant());
+        assert!(montar(&o).iter().any(|d| d.dev == "/dev/livre" && d.fixo && d.mostra));
+        let c = vec![("fstab".to_string(), Props::from([("opts".to_string(), b"defaults,x-gvfs-hide\0".to_vec().to_variant())]))];
+        mexe(&mut o, "livre", "Configuration", c.to_variant());
+        assert!(montar(&o).iter().any(|d| d.dev == "/dev/livre" && !d.mostra));
+    }
+
+    #[test]
+    fn rede_e_zfs() {
+        let t = "36 25 0:32 / /mnt/nas\\040casa rw shared:1 - cifs //srv/x rw\n37 25 0:33 / / rw - btrfs /dev/sda2 rw\n38 25 0:34 / /tanque rw - zfs tanque rw\n39 25 0:35 / /var/x rw - nfs4 a:/x rw\n40 25 8:1 / /mnt/dados rw - ext4 /dev/sdb1 rw";
+        assert_eq!(ligados(t), [(PathBuf::from("/mnt/nas casa"), true), (PathBuf::from("/tanque"), false)]);
     }
 
     #[test]

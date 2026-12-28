@@ -28,6 +28,14 @@ impl Arq {
     pub fn certo(&self) -> Arq {
         if self.pasta() || !self.file.is_native() { self.clone() } else { Arq::ler(&self.file).unwrap_or_else(|| self.clone()) }
     }
+    pub async fn certo_depois(&self) -> Arq {
+        if self.pasta() || !self.file.is_native() {
+            return self.clone();
+        }
+        let Ok(info) = self.file.query_info_future(ATRIBUTOS, gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT).await else { return self.clone() };
+        info.set_icon(&icone_de(&info.content_type().unwrap_or_default(), &self.file, info.file_type() == gio::FileType::Directory));
+        Arq { file: self.file.clone(), info }
+    }
     /// O nome como está no disco, para procurar truques.
     pub fn nome_real(&self) -> String {
         self.info.display_name().into()
@@ -225,6 +233,41 @@ pub fn e_pagina(f: &gio::File) -> bool {
     f.has_uri_scheme("computador") || f.has_uri_scheme("rede")
 }
 
+/// Desenhos já prontos, com um limite em bytes: os mais antigos saem primeiro. Contar só a quantidade não bastava, porque
+/// duas mil fotos grandes passavam de 2 GB.
+pub struct Guardados<T> {
+    v: std::collections::HashMap<String, (T, usize)>,
+    ordem: std::collections::VecDeque<String>,
+    bytes: usize,
+}
+impl<T> Default for Guardados<T> {
+    fn default() -> Self {
+        Guardados { v: Default::default(), ordem: Default::default(), bytes: 0 }
+    }
+}
+impl<T: Clone> Guardados<T> {
+    pub fn ver(&self, k: &str) -> Option<T> {
+        self.v.get(k).map(|x| x.0.clone())
+    }
+    pub fn por(&mut self, k: String, x: T, bytes: usize, limite: usize) {
+        match self.v.insert(k.clone(), (x, bytes)) {
+            Some((_, b)) => self.bytes -= b,
+            None => self.ordem.push_back(k),
+        }
+        self.bytes += bytes;
+        while self.bytes > limite && self.ordem.len() > 1 {
+            if let Some((_, b)) = self.ordem.pop_front().and_then(|k| self.v.remove(&k)) {
+                self.bytes -= b;
+            }
+        }
+    }
+    pub fn limpar(&mut self) {
+        self.v.clear();
+        self.ordem.clear();
+        self.bytes = 0;
+    }
+}
+
 /// Programa instalado pelo sistema. O PATH da pessoa vem depois: nele, qualquer programa poderia plantar um `konsole` falso.
 pub fn do_sistema(n: &str) -> Option<PathBuf> {
     ["/usr/bin", "/usr/sbin", "/bin", "/sbin"].iter().map(|d| std::path::Path::new(d).join(n)).find(|p| p.is_file())
@@ -249,4 +292,22 @@ pub fn na_janela(f: impl FnOnce() + Send + 'static) {
         if let Some(f) = f.take() { f() }
         glib::ControlFlow::Break
     });
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    #[test]
+    fn guardados_tem_limite() {
+        let mut g = Guardados::default();
+        for k in 0..100 {
+            g.por(format!("{k}"), k, 10, 200);
+        }
+        assert_eq!((g.v.len(), g.ordem.len(), g.bytes), (20, 20, 200));
+        assert!(g.ver("0").is_none() && g.ver("99") == Some(99));
+        g.por("99".into(), 1, 50, 200);
+        assert_eq!((g.ver("99"), g.bytes), (Some(1), 200));
+        g.limpar();
+        assert_eq!((g.ver("99"), g.bytes), (None, 0));
+    }
 }

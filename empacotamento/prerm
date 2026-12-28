@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ]; then
+    D=/etc/xdg/xdg-desktop-portal/kde-portals.conf
+    if [ -f "$D" ] && [ "$(head -n 1 "$D")" = '# Feito pelo Gurim Files. Sai junto com ele.' ]; then
+        rm -f "$D"
+        rmdir --ignore-fail-on-non-empty "${D%/*}"
+    fi
+fi

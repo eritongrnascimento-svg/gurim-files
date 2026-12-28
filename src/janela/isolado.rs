@@ -372,7 +372,7 @@ struct Tarefa { chave: String, caminho: PathBuf, uri: String, mime: String, mudo
 type Fila = Arc<(Mutex<VecDeque<Tarefa>>, Condvar)>;
 
 thread_local! {
-    static MEMORIA: RefCell<HashMap<String, gdk::Texture>> = RefCell::default();
+    static MEMORIA: RefCell<super::comum::Guardados<gdk::Texture>> = RefCell::default();
     static ESPERA: RefCell<HashMap<String, Vec<Pronto>>> = RefCell::default();
 }
 
@@ -389,10 +389,8 @@ fn deixa_rastro(p: &Path) -> bool {
 fn entregar(t: Tarefa, tex: Option<gdk::Texture>) {
     super::comum::na_janela(move || {
         if let Some(x) = &tex {
-            MEMORIA.with_borrow_mut(|m| {
-                if m.len() > 2500 { m.clear() }
-                m.insert(t.chave.clone(), x.clone());
-            });
+            let b = x.width() as usize * x.height() as usize * 4;
+            MEMORIA.with_borrow_mut(|m| m.por(t.chave.clone(), x.clone(), b, 160 << 20));
         }
         for p in ESPERA.with_borrow_mut(|e| e.remove(&t.chave)).unwrap_or_default() {
             p(tex.clone());
@@ -489,7 +487,7 @@ pub fn miniatura(caminho: &Path, uri: &str, mime: &str, mudou: i64, tamanho: i64
     h.update(caminho.as_os_str().as_encoded_bytes());
     h.update(format!("\0{mudou}\0{tamanho}\0{lado}\x004").as_bytes());
     let chave = h.finalize().to_hex().to_string();
-    if let Some(t) = MEMORIA.with_borrow(|m| m.get(&chave).cloned()) {
+    if let Some(t) = MEMORIA.with_borrow(|m| m.ver(&chave)) {
         pronto(t);
         return None;
     }
@@ -542,7 +540,7 @@ pub fn limpar_antigas(todas: bool) {
         }
     });
     if todas {
-        MEMORIA.with_borrow_mut(|m| m.clear());
+        MEMORIA.with_borrow_mut(|m| m.limpar());
     }
 }
 

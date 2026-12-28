@@ -36,6 +36,72 @@ fn caber(pop: &gtk::Popover, caixa: &gtk::Box, rolo: &gtk::ScrolledWindow, onde:
     }
     rolo.set_max_content_height(alto.max(200));
 }
+/// De vez em quando o GTK recebe o apertar e o soltar numa opção e não conta como clique: o menu ficava aberto, como se
+/// estivesse travado. Aqui, se os dois caíram na mesma opção e o menu continua aberto, ela é acionada. Nunca duas vezes,
+/// porque a opção que funcionou já fechou o menu.
+fn garantir_clique(pop: &gtk::Popover) {
+    let e = gtk::EventControllerLegacy::new();
+    e.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let onde: Rc<std::cell::RefCell<Option<glib::WeakRef<gtk::Button>>>> = Rc::default();
+    e.connect_event(move |e, ev| {
+        let Some(p) = e.widget().and_downcast::<gtk::Popover>() else { return glib::Propagation::Proceed };
+        let t = ev.event_type();
+        if !matches!(t, gdk::EventType::ButtonPress | gdk::EventType::ButtonRelease) || ev.downcast_ref::<gdk::ButtonEvent>().is_none_or(|b| b.button() != 1) {
+            return glib::Propagation::Proceed;
+        }
+        // Um clique num submenu passa por aqui também, com a posição dele: não é deste menu.
+        if ev.surface() != p.surface() {
+            onde.borrow_mut().take();
+            return glib::Propagation::Proceed;
+        }
+        let (dx, dy) = p.surface_transform();
+        let b = ev.position().and_then(|(x, y)| p.pick(x - dx, y - dy, gtk::PickFlags::DEFAULT))
+            .and_then(|w| if w.is::<gtk::Button>() { w.downcast().ok() } else { w.ancestor(gtk::Button::static_type()).and_downcast::<gtk::Button>() })
+            .filter(|b| b.has_css_class("mi") && b.is_sensitive());
+        if t == gdk::EventType::ButtonPress {
+            *onde.borrow_mut() = b.map(|b| b.downgrade());
+        } else if let Some(b) = b.filter(|b| onde.borrow_mut().take().and_then(|o| o.upgrade()).as_ref() == Some(b)) {
+            let p = p.downgrade();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(40), move || {
+                let sub_aberto = b.last_child().and_downcast::<gtk::Popover>().is_some_and(|s| s.is_visible());
+                if p.upgrade().is_some_and(|p| p.is_visible()) && b.is_mapped() && !sub_aberto {
+                    #[cfg(feature = "falhas")]
+                    eprintln!("GARANTIDO");
+                    b.emit_clicked();
+                }
+            });
+        }
+        glib::Propagation::Proceed
+    });
+    pop.add_controller(e);
+}
+/// Fecha os submenus abertos deste menu, menos um.
+fn fechar_subs(c: &gtk::Box, menos: Option<&gtk::Popover>) {
+    let mut f = c.first_child();
+    while let Some(x) = f {
+        let mut g = x.first_child();
+        while let Some(y) = g {
+            if let Some(o) = y.downcast_ref::<gtk::Popover>().filter(|o| Some(*o) != menos && o.is_visible()) {
+                o.popdown();
+            }
+            g = y.next_sibling();
+        }
+        f = x.next_sibling();
+    }
+}
+/// Chama `f` quando o ponteiro para neste item. Só cruzar o item, a caminho de outro, não conta.
+fn ao_parar(b: &gtk::Button, f: impl Fn() + 'static) {
+    let (e, f, vez) = (gtk::EventControllerMotion::new(), Rc::new(f), Rc::new(Cell::new(0u32)));
+    let v = vez.clone();
+    e.connect_enter(move |_, _, _| {
+        let n = v.get() + 1;
+        v.set(n);
+        let (v, f) = (v.clone(), f.clone());
+        glib::timeout_add_local_once(std::time::Duration::from_millis(180), move || if v.get() == n { f() });
+    });
+    e.connect_leave(move |_| vez.set(vez.get() + 1));
+    b.add_controller(e);
+}
 const APERTOS: [&str; 2] = ["justo", "justissimo"];
 
 impl Menu {
@@ -59,6 +125,7 @@ impl Menu {
         // Ao lado do ponteiro, o menu desliza para cima até caber. Embaixo dele, o GTK o encolheria.
         pop.set_position(gtk::PositionType::Right);
         pop.set_valign(gtk::Align::Start);
+        garantir_clique(&pop);
         Menu { pop, caixa, rolo }
     }
     fn botao(&self, ic: Option<gtk::Image>, t: &str, atalho: &str) -> gtk::Button {
@@ -84,6 +151,9 @@ impl Menu {
     pub fn com_imagem(&self, ic: Option<gtk::Image>, t: &str, atalho: &str, f: impl Fn() + 'static) -> gtk::Button {
         let b = self.botao(ic, t, atalho);
         let p = self.pop.downgrade();
+        let f = Rc::new(f);
+        #[cfg(feature = "falhas")]
+        let nome = t.to_string();
         b.connect_clicked(move |_| {
             // Fecha o menu inteiro, inclusive os de fora.
             let mut w = p.upgrade().map(|p| p.upcast::<gtk::Widget>());
@@ -94,8 +164,14 @@ impl Menu {
                 }
                 w = pai;
             }
-            f();
+            #[cfg(feature = "falhas")]
+            super::vigia::acao(&nome);
+            // A ação só começa com o menu já fora da tela: mesmo uma ação demorada nunca o deixa preso.
+            let f = f.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(25), move || f());
         });
+        let c = self.caixa.downgrade();
+        ao_parar(&b, move || if let Some(c) = c.upgrade() { fechar_subs(&c, None) });
         b
     }
     pub fn marca(&self, sim: bool, t: &str, f: impl Fn() + 'static) {
@@ -114,41 +190,27 @@ impl Menu {
         let m = Menu::novo();
         montar(&m);
         m.pop.set_parent(&b);
+        // Um submenu que segurasse o ponteiro engoliria o próximo clique no menu de fora. Quem cuida do clique fora é o
+        // menu principal, e os submenus fecham junto com ele.
+        m.pop.set_autohide(false);
         // Os outros submenus deste menu fecham quando este abre.
         let (p, irmaos, cx, rolo) = (m.pop.downgrade(), self.caixa.downgrade(), m.caixa.downgrade(), m.rolo.downgrade());
         let abrir = Rc::new(move || {
             let (Some(p), Some(c)) = (p.upgrade(), irmaos.upgrade()) else { return };
-            let mut f = c.first_child();
-            while let Some(x) = f {
-                let mut g = x.first_child();
-                while let Some(y) = g {
-                    if let Some(o) = y.downcast_ref::<gtk::Popover>() {
-                        if *o != p {
-                            o.popdown();
-                        }
-                    }
-                    g = y.next_sibling();
-                }
-                f = x.next_sibling();
-            }
+            fechar_subs(&c, Some(&p));
             if let (Some(cx), Some(rolo), false) = (cx.upgrade(), rolo.upgrade(), p.is_visible()) {
                 caber(&p, &cx, &rolo, c.upcast_ref());
             }
             p.popup();
+        #[cfg(feature = "falhas")]
+            super::vigia::mapa(&p);
         });
-        let a = abrir.clone();
-        b.connect_clicked(move |_| a());
-        let e = gtk::EventControllerMotion::new();
-        let quando = Rc::new(std::cell::Cell::new(0u32));
-        let (q, a) = (quando.clone(), abrir);
-        e.connect_enter(move |_, _, _| {
-            let n = q.get() + 1;
-            q.set(n);
-            let (q, a) = (q.clone(), a.clone());
-            glib::timeout_add_local_once(std::time::Duration::from_millis(180), move || if q.get() == n { a() });
+        let (a, p) = (abrir.clone(), m.pop.downgrade());
+        b.connect_clicked(move |_| {
+            a();
+            if let Some(p) = p.upgrade() { p.child_focus(gtk::DirectionType::TabForward); }
         });
-        e.connect_leave(move |_| quando.set(quando.get() + 1));
-        b.add_controller(e);
+        ao_parar(&b, move || abrir());
         let p = m.pop.clone();
         b.connect_destroy(move |_| if p.parent().is_some() { p.unparent() });
     }
@@ -185,6 +247,8 @@ impl Menu {
         });
         caber(&self.pop, &self.caixa, &self.rolo, onde);
         self.pop.popup();
+        #[cfg(feature = "falhas")]
+        super::vigia::mapa(&self.pop);
     }
 }
 
@@ -257,14 +321,55 @@ fn icone_do_tema(n: &str) -> Option<gtk::Image> {
     Some(i)
 }
 
-/// Clique em um ou mais itens.
+/// Clique em um ou mais itens. O tipo é conferido fora da linha da tela: um disco dormindo ou um servidor lento não a
+/// seguram. Se demorar, o menu abre com o tipo que o nome diz.
 pub fn itens(p: &Rc<Painel>, a: Vec<Arq>, onde: &gtk::Widget, x: f64, y: f64) {
+    if a.len() > 40 || a.iter().all(|a| a.pasta() || !a.file.is_native()) {
+        return com_itens(p, a, onde, x, y);
+    }
+    let (p, onde) = (p.clone(), onde.clone());
+    glib::spawn_future_local(async move {
+        let v: Vec<_> = a.iter().map(|a| { let a = a.clone(); glib::spawn_future_local(async move { a.certo_depois().await }) }).collect();
+        let mut certos = a;
+        let limite = glib::timeout_future(std::time::Duration::from_millis(200));
+        let limite = std::cell::RefCell::new(Some(Box::pin(limite)));
+        for (k, h) in v.into_iter().enumerate() {
+            let Some(l) = limite.borrow_mut().take() else { break };
+            match primeiro(h, l).await {
+                Ok((r, l)) => { if let Ok(r) = r { certos[k] = r } *limite.borrow_mut() = Some(l) }
+                Err(()) => break,
+            }
+        }
+        if onde.root().is_some() {
+            com_itens(&p, certos, &onde, x, y);
+        }
+    });
+}
+
+/// O que terminar antes: o trabalho ou o limite de tempo. O limite continua valendo para o próximo.
+async fn primeiro<T: std::future::Future + Unpin, L: std::future::Future + Unpin>(mut t: T, mut l: L) -> Result<(T::Output, L), ()> {
+    let r = std::future::poll_fn(|c| {
+        if let std::task::Poll::Ready(v) = std::pin::Pin::new(&mut t).poll(c) {
+            return std::task::Poll::Ready(Some(v));
+        }
+        std::pin::Pin::new(&mut l).poll(c).map(|_| None)
+    }).await;
+    r.map(|v| (v, l)).ok_or(())
+}
+
+fn com_itens(p: &Rc<Painel>, a: Vec<Arq>, onde: &gtk::Widget, x: f64, y: f64) {
     let Some(j) = p.janela() else { return };
     // O tipo vem do conteúdo, e não só do nome: as opções têm de valer para o arquivo de verdade.
-    let a: Vec<Arq> = if a.len() <= 40 { a.iter().map(Arq::certo).collect() } else { a };
     let Some(um) = a.first().cloned() else { return };
     let m = Menu::novo();
     let w = j.win.clone();
+    if super::escolher::ativo() {
+        let (p1, a1) = (p.clone(), a.clone());
+        m.item("document-open", if um.pasta() { "Entrar na pasta" } else { "Escolher" }, "Enter", move || p1.abrir(&a1));
+        let (p1, a1) = (p.clone(), um.clone());
+        m.item("view-preview", "Visão rápida", "Espaço", move || visao::abrir(&p1, &a1)).set_sensitive(!um.pasta());
+        return m.abrir(onde, x, y);
+    }
     if na_lixeira(&um.file) {
         let f: Vec<_> = a.iter().map(|a| a.file.clone()).collect();
         m.item("edit-undo", "Restaurar", "", move || operacoes::por("Restaurando da lixeira".into(), Trabalho::Restaurar(f.clone()), None));
@@ -404,6 +509,17 @@ pub fn fundo(p: &Rc<Painel>, local: &gio::File, onde: &gtk::Widget, x: f64, y: f
     let Some(j) = p.janela() else { return };
     let m = Menu::novo();
     let w = j.win.clone();
+    if super::escolher::ativo() {
+        let (p1, f) = (p.clone(), local.clone());
+        m.item("folder-new", "Criar pasta…", "F10", move || dialogos::criar(&p1, &f, true));
+        m.risco();
+        m.sub(Some(simbolo("view-sort-ascending")), "Ordenar por", |s| ordem(s, local));
+        let oc = cfg(|c| c.ocultos);
+        m.marca(oc, "Mostrar ocultos", move || { mudar(|c| c.ocultos = !oc); super::reordenar() });
+        let p1 = p.clone();
+        m.item("view-refresh", "Atualizar", "F5", move || p1.montar());
+        return m.abrir(onde, x, y);
+    }
     if na_lixeira(local) {
         m.item("edit-delete", "Esvaziar a lixeira…", "", move || dialogos::esvaziar(w.upcast_ref()));
         m.risco();
@@ -473,7 +589,7 @@ fn mesmo_disco(d: &std::path::Path, f: &[gio::File]) -> bool {
 /// Arquivos soltos em uma pasta. Shift move, Ctrl copia, os dois juntos criam atalho; sem tecla, vale a escolha das
 /// Configurações (de fábrica, perguntar: nada muda de lugar sem querer).
 pub fn soltar(destino: &gio::File, f: Vec<gio::File>, onde: &gtk::Widget, x: f64, y: f64) {
-    let Some(d) = destino.path() else { return };
+    let Some(d) = destino.path().filter(|_| !super::escolher::ativo()) else { return };
     if f.is_empty() || f.iter().any(|a| a.equal(destino)) {
         return;
     }

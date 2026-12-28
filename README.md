@@ -27,8 +27,11 @@ Os dois têm abas, tela dividida, visão rápida (barra de espaço), etiquetas, 
 
 ![Opções de aparência](capturas/3-aparencia.png)
 
+![Janela de abrir e salvar, chamada pelo navegador](capturas/4-abrir-e-salvar.png)
+
 ## O que mais ele faz
 
+- **Janela de abrir e salvar:** quando ele é o gerenciador padrão, os outros programas usam a janela dele para anexar, enviar e salvar arquivos. Vale depois de entrar de novo na sessão. Programas que trazem uma janela própria continuam com a deles.
 - **Meu computador e rede:** discos, pendrives, aparelhos encontrados na rede e conexão com servidores SFTP, Windows, NAS, WebDAV e FTP.
 - **Discos:** desconectar, verificar, corrigir, otimizar, procurar blocos ruins e formatar. O disco do sistema nunca é formatado.
 - **Mini player** de áudio e vídeo na própria janela.

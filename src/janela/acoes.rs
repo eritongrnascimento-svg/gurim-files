@@ -183,9 +183,11 @@ pub fn rodar_appimage(a: &Arq, pai: &gtk::Window) {
 
 /// Cria atalhos com um nome livre. Sem destino, ficam ao lado de cada item.
 pub fn atalhos(f: &[gio::File], destino: Option<&gio::File>) {
+    let v: Vec<(PathBuf, PathBuf)> = f.iter().filter_map(|x| Some((x.path()?, destino.and_then(|d| d.path()).or_else(|| x.parent().and_then(|p| p.path()))?))).collect();
+    glib::spawn_future_local(async move {
+    let falhas = gio::spawn_blocking(move || {
     let mut falhas = vec![];
-    for x in f {
-        let (Some(p), Some(d)) = (x.path(), destino.and_then(|d| d.path()).or_else(|| x.parent().and_then(|p| p.path()))) else { continue };
+    for (p, d) in v {
         let base = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mesmo = p.parent() == Some(d.as_path());
         for n in 0..1000 {
@@ -197,9 +199,12 @@ pub fn atalhos(f: &[gio::File], destino: Option<&gio::File>) {
             }
         }
     }
+    falhas
+    }).await.unwrap_or_default();
     if !falhas.is_empty() {
         dialogos::aviso("Não consegui criar o atalho", &falhas[..falhas.len().min(5)].join("\n"));
     }
+    });
 }
 
 /// Submenu com os lugares mais usados: favoritos, pastas da pessoa e discos.
@@ -272,17 +277,20 @@ pub fn etiquetas(a: &Arq) -> Vec<String> {
 
 pub fn etiquetar(a: &[Arq], nome: &str) {
     let por = !a.iter().all(|a| etiquetas(a).iter().any(|t| t == nome));
-    for x in a {
-        let Some(p) = x.caminho() else { continue };
-        let mut v = etiquetas(x);
-        v.retain(|t| t != nome);
+    let v: Vec<(PathBuf, Vec<String>)> = a.iter().filter_map(|x| {
+        let mut v: Vec<String> = etiquetas(x).iter().map(|t| t.to_string()).filter(|t| t != nome).collect();
         if por {
             v.push(nome.to_string());
         }
-        let r = if v.is_empty() { rustix::fs::removexattr(&p, "user.xdg.tags") } else { rustix::fs::setxattr(&p, "user.xdg.tags", v.join(",").as_bytes(), rustix::fs::XattrFlags::empty()) };
-        if let Err(e) = r {
-            return dialogos::aviso("Este disco não guarda etiquetas", &crate::motor::explicar(e));
+        Some((x.caminho()?, v))
+    }).collect();
+    glib::spawn_future_local(async move {
+        let r = gio::spawn_blocking(move || v.iter().try_for_each(|(p, v)| {
+            if v.is_empty() { rustix::fs::removexattr(p, "user.xdg.tags") } else { rustix::fs::setxattr(p, "user.xdg.tags", v.join(",").as_bytes(), rustix::fs::XattrFlags::empty()) }
+        })).await;
+        if let Ok(Err(e)) = r {
+            dialogos::aviso("Este disco não guarda etiquetas", &crate::motor::explicar(e));
         }
-    }
-    super::remontar();
+        super::remontar();
+    });
 }

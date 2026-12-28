@@ -15,6 +15,14 @@ fn main() -> gtk::glib::ExitCode {
         eprintln!("O Gurim Files não roda como administrador.");
         return gtk::glib::ExitCode::FAILURE;
     }
+    match a.first().map(|x| x.as_str()) {
+        Some("--portal") => return gurim_files::portal::servir(),
+        Some("--escolher") => {
+            repintura_completa();
+            return gurim_files::janela::escolher();
+        }
+        _ => {}
+    }
     repintura_completa();
     gurim_files::janela::rodar()
 }

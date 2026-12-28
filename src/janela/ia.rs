@@ -95,9 +95,15 @@ fn chamar(i: &Ia, a: &[Arq], pedido: Option<&str>) {
         Jeito::Conversa(antes) => v.extend(antes.iter().map(Into::into)),
         Jeito::Ollama => {
             // O primeiro modelo baixado.
-            let m = Command::new(&i.prog).arg("list").output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).lines().nth(1).and_then(|l| l.split_whitespace().next().map(str::to_string)));
-            let Some(m) = m else { return dialogos::aviso("Nenhum modelo baixado", "O Ollama está instalado, mas ainda não tem modelo. Baixe um com “ollama pull” e tente de novo.") };
-            v.extend(["run".into(), m.into()]);
+            // Perguntar os modelos pode demorar: a janela não espera.
+            let prog = i.prog.clone();
+            glib::spawn_future_local(async move {
+                let p1 = prog.clone();
+                let m = gtk::gio::spawn_blocking(move || Command::new(p1).arg("list").output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).lines().nth(1).and_then(|l| l.split_whitespace().next().map(str::to_string)))).await.ok().flatten();
+                let Some(m) = m else { return dialogos::aviso("Nenhum modelo baixado", "O Ollama está instalado, mas ainda não tem modelo. Baixe um com “ollama pull” e tente de novo.") };
+                no_terminal(&dir, &[prog.into(), "run".into(), m.into()]);
+            });
+            return;
         }
     }
     no_terminal(&dir, &v);

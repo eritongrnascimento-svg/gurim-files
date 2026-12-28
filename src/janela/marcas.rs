@@ -5,7 +5,6 @@ use super::isolado;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, graphene, gsk};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 pub const CORES: [(&str, &str, &str); 8] = [("vermelho", "Vermelho", "#e5484d"), ("laranja", "Laranja", "#f08a24"), ("amarelo", "Amarelo", "#f6b800"), ("verde", "Verde", "#30a46c"),
@@ -18,18 +17,20 @@ pub fn cor_de(a: &Arq) -> Option<&'static str> {
 
 /// Guarda a cor junto do arquivo; num disco que não aceita, guarda nas preferências.
 pub fn colorir(v: &[Arq], cor: &str) {
-    for a in v {
-        let Some(p) = a.caminho() else { continue };
-        let r = if cor.is_empty() { rustix::fs::removexattr(&p, "user.gurim.cor") } else { rustix::fs::setxattr(&p, "user.gurim.cor", cor.as_bytes(), rustix::fs::XattrFlags::empty()) };
-        let u = a.file.uri().to_string();
-        let tinha = cfg(|c| c.cores.contains_key(&u));
-        if r.is_err() && !cor.is_empty() {
-            mudar(|c| { c.cores.insert(u, cor.into()); });
-        } else if tinha {
-            mudar(|c| { c.cores.remove(&u); });
-        }
-    }
-    super::remontar();
+    let v: Vec<_> = v.iter().filter_map(|a| Some((a.caminho()?, a.file.uri().to_string()))).collect();
+    let cor = cor.to_string();
+    glib::spawn_future_local(async move {
+        // O disco pode demorar: a janela não espera por ele.
+        let c = cor.clone();
+        let feitos = gio::spawn_blocking(move || v.into_iter().map(|(p, u)| {
+            let r = if c.is_empty() { rustix::fs::removexattr(&p, "user.gurim.cor") } else { rustix::fs::setxattr(&p, "user.gurim.cor", c.as_bytes(), rustix::fs::XattrFlags::empty()) };
+            (u, r.is_ok())
+        }).collect::<Vec<_>>()).await.unwrap_or_default();
+        mudar(|k| for (u, foi) in feitos {
+            if !foi && !cor.is_empty() { k.cores.insert(u, cor.clone()); } else { k.cores.remove(&u); }
+        });
+        super::remontar();
+    });
 }
 
 pub fn favorito(f: &gio::File) -> bool {
@@ -60,7 +61,7 @@ pub fn desfavoritar(v: &[gio::File]) {
 }
 
 thread_local! {
-    static PRONTAS: RefCell<HashMap<String, gdk::Paintable>> = RefCell::default();
+    static PRONTAS: RefCell<Guardados<gdk::Paintable>> = RefCell::default();
 }
 
 /// A pasta do tema, com a cor escolhida e até três figuras do conteúdo.
@@ -114,7 +115,7 @@ pub fn pasta(a: &Arq, w: &impl IsA<gtk::Widget>, lado: i32, com_fotos: bool, pro
     }
     let tema = gtk::IconTheme::for_display(&w.display());
     let chave = format!("{}\0{}\0{lado}\0{cor:?}\0{}", a.file.uri(), a.modificado(), tema.theme_name());
-    if let Some(p) = PRONTAS.with_borrow(|m| m.get(&chave).cloned()) {
+    if let Some(p) = PRONTAS.with_borrow(|m| m.ver(&chave)) {
         return pronto(&p);
     }
     let Some(ic) = a.info.icon() else { return };
@@ -143,10 +144,8 @@ pub fn pasta(a: &Arq, w: &impl IsA<gtk::Widget>, lado: i32, com_fotos: bool, pro
                 falta.set(falta.get() - 1);
                 fotos.borrow_mut().push(t);
                 if let Some(p) = desenhar(&icone, lado as f32, cor, &fotos.borrow()) {
-                    PRONTAS.with_borrow_mut(|m| {
-                        if m.len() > 800 { m.clear() }
-                        m.insert(chave, p.clone());
-                    });
+                    let b = fotos.borrow().iter().map(|t| t.width() as usize * t.height() as usize * 4).sum();
+                    PRONTAS.with_borrow_mut(|m| m.por(chave, p.clone(), b, 64 << 20));
                     pronto(&p);
                 }
             });

@@ -82,7 +82,7 @@ fn computador(p: &Rc<Painel>, j: &Rc<Janela>) -> gtk::Widget {
     c.append(&g);
     for l in lateral::discos() {
         let uso = l.file.as_ref().and_then(lateral::livre).filter(|x| x.1 > 0);
-        let pe = match uso { Some((l, t)) => format!("{} livres de {}", tamanho(l), tamanho(t)), None if l.file.is_some() => "Conectado".into(), None => "Clique para conectar".into() };
+        let pe = match uso { Some((l, t)) => format!("{} livres de {}", tamanho(l), tamanho(t)), None if l.file.is_some() => "Conectado".into(), None => match &l.disco { Some(d) if d.cru() => "Sem formato conhecido".into(), Some(d) => format!("{} · clique para conectar", tamanho(d.tamanho)), None => "Clique para conectar".into() } };
         let b = cartao(l.icone, false, &l.nome, &pe, uso.map(|(l, t)| 1.0 - l as f64 / t as f64));
         lateral::ligar_disco(&b, &l, j);
         g.append(&b);

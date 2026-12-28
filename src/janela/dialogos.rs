@@ -14,7 +14,7 @@ use std::rc::Rc;
 /// Janela de diálogo com a barra do Gurim. Devolve a janela e o corpo.
 pub fn base(titulo: &str, pai: Option<&gtk::Window>, l: i32, a: i32) -> (gtk::Window, gtk::Box) {
     let w = gtk::Window::builder().title(titulo).default_width(l).default_height(a).modal(pai.is_some()).build();
-    let pai = pai.cloned().or_else(|| super::app().and_then(|a| a.active_window()));
+    let pai = pai.cloned().or_else(|| super::app().and_then(|a| a.active_window()).filter(|w| w.is_visible())).or_else(|| super::JANELAS.with_borrow(|v| v.first().map(|j| j.win.clone().upcast())));
     w.set_transient_for(pai.as_ref());
     if let Some(app) = super::app() {
         w.set_application(Some(&app));
@@ -413,7 +413,7 @@ pub fn esvaziar(pai: &gtk::Window) {
 }
 
 /// Pede um nome. `f` devolve o erro a mostrar, ou nada se deu certo.
-fn nome(titulo: &str, pai: &gtk::Window, inicial: &str, antes_da_extensao: bool, pe: &str, botao: &str, f: impl Fn(&str) -> Result<(), String> + 'static) {
+fn nome(titulo: &str, pai: &gtk::Window, inicial: &str, antes_da_extensao: bool, pe: &str, botao: &str, faz: impl Fn(&str) -> Result<PathBuf, String> + Send + Sync + 'static, pronto: impl Fn(PathBuf) + 'static) {
     let (w, c) = base(titulo, Some(pai), 480, 220);
     c.append(&rotulo("NOME", "mono"));
     let e = gtk::Entry::builder().text(inicial).activates_default(true).build();
@@ -423,13 +423,22 @@ fn nome(titulo: &str, pai: &gtk::Window, inicial: &str, antes_da_extensao: bool,
     let p = pes(&c);
     p.append(&bt("Cancelar", "", fecha(&w)));
     let (w1, e1) = (w.clone(), e.clone());
-    let b = bt(botao, "pri", move |_| match f(&e1.text()) {
-        Ok(()) => w1.close(),
-        Err(t) => {
-            er.set_label(&t);
-            er.remove_css_class("suave");
-            er.add_css_class("erro");
-        }
+    let (faz, pronto) = (std::sync::Arc::new(faz), Rc::new(pronto));
+    let b = bt(botao, "pri", move |b| {
+        // O disco pode demorar para confirmar: a espera fica fora da janela.
+        let (w, er, b, faz, pronto, n) = (w1.clone(), er.clone(), b.clone(), faz.clone(), pronto.clone(), e1.text().to_string());
+        b.set_sensitive(false);
+        glib::spawn_future_local(async move {
+            match gio::spawn_blocking(move || faz(&n)).await.unwrap_or_else(|_| Err("Não deu certo. Tente de novo.".into())) {
+                Ok(p) => { w.close(); pronto(p) }
+                Err(t) => {
+                    er.set_label(&t);
+                    er.remove_css_class("suave");
+                    er.add_css_class("erro");
+                    b.set_sensitive(true);
+                }
+            }
+        });
     });
     p.append(&b);
     w.set_default_widget(Some(&b));
@@ -444,10 +453,8 @@ pub fn criar(p: &Rc<Painel>, local: &gio::File, pasta: bool) {
     let (Some(d), Some(j)) = (local.path(), p.janela()) else { return };
     let (p, pe) = (p.clone(), format!("Em {}", nome_do_local(local)));
     nome(if pasta { "Criar pasta" } else { "Criar arquivo de texto" }, j.win.upcast_ref(), if pasta { "Nova pasta" } else { "Novo texto.txt" }, !pasta, &pe, "Criar", move |n| {
-        let r = if pasta { motor::criar_pasta(&d, n.as_ref()) } else { motor::criar_arquivo(&d, n.as_ref()) }?;
-        p.destacar(&gio::File::for_path(r));
-        Ok(())
-    });
+        if pasta { motor::criar_pasta(&d, n.as_ref()) } else { motor::criar_arquivo(&d, n.as_ref()) }
+    }, move |r| p.destacar(&gio::File::for_path(r)));
 }
 
 pub fn renomear(p: &Rc<Painel>, a: &[Arq]) {
@@ -457,14 +464,12 @@ pub fn renomear(p: &Rc<Painel>, a: &[Arq]) {
     }
     let Some((a, c)) = a.first().and_then(|a| Some((a.clone(), a.caminho()?))) else { return };
     let atual = c.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let p = p.clone();
+    let (p, c1) = (p.clone(), c.clone());
     nome("Renomear", j.win.upcast_ref(), &atual, !a.pasta(), "Se já existir um item com o nome novo, nada é trocado.", "Renomear", move |n| {
-        let r = motor::renomear(&c, n.as_ref())?;
-        if r != c {
-            operacoes::anotar_volta(Volta::Renomeou(c.clone(), r.clone()));
-            p.destacar(&gio::File::for_path(r));
-        }
-        Ok(())
+        motor::renomear(&c1, n.as_ref())
+    }, move |r| if r != c {
+        operacoes::anotar_volta(Volta::Renomeou(c.clone(), r.clone()));
+        p.destacar(&gio::File::for_path(r));
     });
 }
 
@@ -508,7 +513,7 @@ fn renomear_varios(a: &[Arq], pai: &gtk::Window) {
     p.set_halign(gtk::Align::End);
     p.append(&bt("Cancelar", "", fecha(&w)));
     let w1 = w.clone();
-    let b = bt("Renomear", "pri", move |_| {
+    let b = bt("Renomear", "pri", move |b| {
         let n = novos(&e.text());
         // Confere tudo antes de trocar o primeiro nome.
         for (p, x) in v.iter().zip(&n) {
@@ -520,14 +525,22 @@ fn renomear_varios(a: &[Arq], pai: &gtk::Window) {
                 return er.set_label(&t);
             }
         }
-        for (p, x) in v.iter().zip(&n) {
-            match motor::renomear(p, x.as_ref()) {
-                Ok(r) if r != *p => operacoes::anotar_volta(Volta::Renomeou(p.clone(), r)),
-                Ok(_) => {}
-                Err(t) => return er.set_label(&t),
+        let (v, w, er, b) = (v.to_vec(), w1.clone(), er.clone(), b.clone());
+        b.set_sensitive(false);
+        glib::spawn_future_local(async move {
+            let (feitos, erro) = gio::spawn_blocking(move || {
+                let mut f = vec![];
+                for (p, x) in v.iter().zip(&n) {
+                    match motor::renomear(p, x.as_ref()) { Ok(r) => f.push((p.clone(), r)), Err(t) => return (f, Some(t)) }
+                }
+                (f, None)
+            }).await.unwrap_or_else(|_| (vec![], Some("Não deu certo. Confira a pasta e tente de novo.".into())));
+            for (de, para) in feitos.into_iter().filter(|(a, b)| a != b) {
+                operacoes::anotar_volta(Volta::Renomeou(de, para));
             }
-        }
-        w1.close();
+            b.set_sensitive(true);
+            match erro { Some(t) => er.set_label(&t), None => w.close() }
+        });
     });
     p.append(&b);
     c.append(&p);

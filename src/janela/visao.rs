@@ -101,7 +101,7 @@ impl Info {
         let t = rotulo(if colunas { "PRÉVIA" } else { "INFORMAÇÕES" }, "mono");
         t.set_hexpand(true);
         cab.append(&t);
-        let x = botao("window-close", "Ocultar este painel (F11)", |_| { super::config::mudar(|c| c.painel = false); super::atualizar_todas() });
+        let x = botao("window-close", "Ocultar este painel (F11)", |_| { super::config::virar_painel(); super::atualizar_todas() });
         x.set_valign(gtk::Align::Center);
         cab.append(&x);
         self.raiz.append(&cab);

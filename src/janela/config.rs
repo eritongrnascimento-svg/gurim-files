@@ -1,9 +1,11 @@
 //! Preferências do usuário, em ~/.config/gurim/files.json.
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
 
 macro_rules! escolhas {
     ($n:ident { $($v:ident),+ }) => {
@@ -99,6 +101,13 @@ pub struct Config {
     pub servidores: Vec<String>,
     pub ia_ciente: Vec<String>,
     pub volume: f64,
+    /// Usar a nossa janela quando outro programa pede para abrir ou salvar.
+    pub escolher: bool,
+    pub esc_largura: i32,
+    pub esc_altura: i32,
+    pub esc_painel: bool,
+    pub esc_pasta: String,
+    pub esc_modo: Option<(Modo, Exibicao)>,
 }
 
 impl Default for Config {
@@ -112,6 +121,7 @@ impl Default for Config {
             abrir_ao_passar: true, caminho_completo: false, confirmar_fechar: true, duplo_sobe: false, col_permissoes: false, col_dono: false, col_criado: false,
             prev_imagens: true, prev_videos: true, prev_documentos: true, prev_programas: true, prev_pastas: true, prev_limite: 0, prev_externos: false,
             menu_ia: true, menu_enviar: true, menu_marcar: true, menu_verificar: true, menu_fora: vec![], cores: BTreeMap::new(), servidores: vec![], ia_ciente: vec![], volume: 0.8,
+            escolher: true, esc_largura: 1020, esc_altura: 660, esc_painel: false, esc_pasta: String::new(), esc_modo: None,
         }
     }
 }
@@ -167,8 +177,20 @@ pub fn no_menu(id: &str) -> bool {
 }
 
 thread_local! {
-    static C: RefCell<Config> = RefCell::new(
-        std::fs::read(pasta().join("files.json")).ok().map(|b| aproveitar(&b)).unwrap_or_default());
+    static C: RefCell<Config> = RefCell::new(do_disco());
+}
+
+pub fn do_disco() -> Config {
+    std::fs::read(pasta().join("files.json")).ok().map(|b| aproveitar(&b)).unwrap_or_default()
+}
+
+/// Painel de informações: a janela de abrir e salvar tem a sua própria escolha.
+pub fn painel() -> bool {
+    cfg(|c| if super::escolher::ativo() { c.esc_painel } else { c.painel })
+}
+pub fn virar_painel() {
+    let v = !painel();
+    mudar(|c| if super::escolher::ativo() { c.esc_painel = v } else { c.painel = v });
 }
 
 pub fn cfg<R>(f: impl FnOnce(&Config) -> R) -> R {
@@ -187,20 +209,142 @@ pub fn trocar_arquivo(alvo: &Path, t: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, alvo)
 }
 
-/// Muda e grava.
+/// O que falta gravar. Quem grava é outra linha: o disco pode demorar segundos, e a janela não pode esperar por ele.
+struct Escrita {
+    /// Como estavam as preferências na última vez que este processo e o disco concordaram.
+    base: Value,
+    nova: Option<Value>,
+    vez: u64,
+    gravando: bool,
+}
+static ESCRITA: Mutex<Option<Escrita>> = Mutex::new(None);
+static AVISO: Condvar = Condvar::new();
+
+fn tranca() -> std::sync::MutexGuard<'static, Option<Escrita>> {
+    ESCRITA.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Passa para `disco` só o que mudou de `antes` para `depois`: a janela de abrir e salvar é outro processo e usa o mesmo
+/// arquivo, e um não pode apagar as escolhas do outro.
+fn juntar(disco: &mut Value, antes: &Value, depois: &Value) {
+    let (Value::Object(d), Value::Object(a), Value::Object(n)) = (disco, antes, depois) else { return };
+    for (k, v) in n {
+        if a.get(k) == Some(v) {
+            continue;
+        }
+        match (d.get_mut(k), a.get(k)) {
+            // Listas por pasta (ordem, cor, modo): junta item por item.
+            (Some(x @ Value::Object(_)), Some(y @ Value::Object(_))) if v.is_object() => juntar(x, y, v),
+            _ => { d.insert(k.clone(), v.clone()); }
+        }
+    }
+    for k in a.keys().filter(|k| !n.contains_key(*k)) {
+        d.remove(k);
+    }
+}
+
+fn gravar(base: &Value, nova: &Value) -> std::io::Result<Value> {
+    let alvo = pasta().join("files.json");
+    std::fs::create_dir_all(pasta())?;
+    let trava = std::fs::File::create(pasta().join(".files.trava"))?;
+    rustix::fs::flock(&trava, rustix::fs::FlockOperation::LockExclusive)?;
+    let v = match std::fs::read(&alvo) {
+        Ok(b) => {
+            let mut d = serde_json::to_value(aproveitar(&b)).map_err(std::io::Error::from)?;
+            juntar(&mut d, base, nova);
+            d
+        }
+        Err(_) => nova.clone(),
+    };
+    trocar_arquivo(&alvo, &serde_json::to_vec_pretty(&v)?)?;
+    Ok(v)
+}
+
+fn escrever() {
+    loop {
+        let (base, nova, vez) = {
+            let mut e = tranca();
+            loop {
+                if let Some(x) = e.as_mut() {
+                    if let Some(n) = x.nova.take() {
+                        x.gravando = true;
+                        break (x.base.clone(), n, x.vez);
+                    }
+                }
+                e = AVISO.wait(e).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let r = gravar(&base, &nova);
+        let mut e = tranca();
+        if let Some(x) = e.as_mut() {
+            x.gravando = false;
+            match r {
+                Ok(v) => {
+                    x.base = nova.clone();
+                    if v != nova {
+                        // Outro processo mudou alguma coisa: vale aqui também.
+                        super::comum::na_janela(move || receber(v, vez));
+                    }
+                }
+                Err(e) => eprintln!("gurim-files: preferências não gravadas: {e}"),
+            }
+        }
+        AVISO.notify_all();
+    }
+}
+
+fn receber(v: Value, vez: u64) {
+    let mut e = tranca();
+    let Some(x) = e.as_mut().filter(|x| x.vez == vez) else { return };
+    if let Ok(c) = serde_json::from_value(v.clone()) {
+        x.base = v;
+        C.set(c);
+    }
+}
+
+/// Muda na hora e grava em seguida, sem segurar a janela.
 pub fn mudar(f: impl FnOnce(&mut Config)) {
-    let t = C.with_borrow_mut(|c| {
+    let (antes, depois) = C.with_borrow_mut(|c| {
+        let a = serde_json::to_value(&*c);
         f(c);
-        serde_json::to_vec_pretty(c)
+        (a, serde_json::to_value(&*c))
     });
-    if let Err(e) = t.map_err(std::io::Error::from).and_then(|t| trocar_arquivo(&pasta().join("files.json"), &t)) {
-        eprintln!("gurim-files: preferências não gravadas: {e}");
+    let (Ok(antes), Ok(depois)) = (antes, depois) else { return };
+    if antes == depois {
+        return;
+    }
+    let mut e = tranca();
+    let x = e.get_or_insert_with(|| {
+        std::thread::spawn(escrever);
+        Escrita { base: antes, nova: None, vez: 0, gravando: false }
+    });
+    x.nova = Some(depois);
+    x.vez += 1;
+    AVISO.notify_all();
+}
+
+/// Ao sair, espera a última gravação. Um disco parado não segura o programa para sempre.
+pub fn terminar() {
+    let fim = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut e = tranca();
+    while e.as_ref().is_some_and(|x| x.nova.is_some() || x.gravando) {
+        let Some(t) = fim.checked_duration_since(std::time::Instant::now()) else { return };
+        e = AVISO.wait_timeout(e, t).unwrap_or_else(|e| e.into_inner()).0;
     }
 }
 
 #[cfg(test)]
 mod testes {
     use super::*;
+    #[test]
+    fn dois_processos() {
+        let v = |t: &str| serde_json::from_str::<Value>(t).unwrap();
+        let base = v(r#"{"tamanho":80,"ocultos":false,"ordens":{"a":1,"b":2},"fixados":["x"]}"#);
+        // O outro processo mudou o tamanho e a pasta "c"; este mudou os ocultos, tirou "b" e pôs "d".
+        let mut disco = v(r#"{"tamanho":96,"ocultos":false,"ordens":{"a":1,"b":2,"c":3},"fixados":["x"]}"#);
+        juntar(&mut disco, &base, &v(r#"{"tamanho":80,"ocultos":true,"ordens":{"a":1,"d":4},"fixados":["x"]}"#));
+        assert_eq!(disco, v(r#"{"tamanho":96,"ocultos":true,"ordens":{"a":1,"c":3,"d":4},"fixados":["x"]}"#));
+    }
     #[test]
     fn valor_estranho_nao_apaga_o_resto() {
         let c = aproveitar(br#"{"ordem":"tamanho","tema":"roxo","tamanho":96,"ordens":{"file:///a":["data",true]},"coisa_nova":1}"#);

@@ -72,10 +72,12 @@ impl Copia {
 
 /// (livre, total) do disco onde a pasta está.
 pub fn livre(f: &gio::File) -> Option<(u64, u64)> {
-    if !f.is_native() {
+    // Um servidor desligado prenderia a janela.
+    let p = f.path()?;
+    if !f.is_native() || discos::de_rede().iter().any(|r| p.starts_with(r)) {
         return None;
     }
-    let s = rustix::fs::statvfs(&f.path()?).ok()?;
+    let s = rustix::fs::statvfs(&p).ok()?;
     Some((s.f_bavail * s.f_frsize, s.f_blocks * s.f_frsize))
 }
 
@@ -86,10 +88,12 @@ pub struct Aparelho {
     pub file: Option<gio::File>,
     mount: Option<gio::Mount>,
     volume: Option<gio::Volume>,
+    /// O que o serviço de discos sabe dele.
+    pub disco: Option<discos::Disco>,
 }
 impl Aparelho {
     fn dev(&self) -> Option<String> {
-        self.volume.clone().or_else(|| self.mount.as_ref().and_then(|m| m.volume())).and_then(|v| v.identifier("unix-device")).map(|s| s.to_string())
+        self.volume.clone().or_else(|| self.mount.as_ref().and_then(|m| m.volume())).and_then(|v| v.identifier("unix-device")).map(|s| s.to_string()).or_else(|| self.disco.as_ref().map(|d| d.dev.clone()))
     }
     fn solta(&self) -> Option<gio::Mount> {
         self.mount.clone().filter(|m| m.can_unmount() || m.can_eject())
@@ -98,7 +102,7 @@ impl Aparelho {
 
 pub fn discos() -> Vec<Aparelho> {
     let mon = gio::VolumeMonitor::get();
-    let mut v = vec![Aparelho { nome: "Sistema".into(), icone: "drive-harddisk", file: Some(gio::File::for_path("/")), mount: None, volume: None }];
+    let mut v = vec![Aparelho { nome: "Sistema".into(), icone: "drive-harddisk", file: Some(gio::File::for_path("/")), mount: None, volume: None, disco: None }];
     for m in mon.mounts().into_iter().filter(|m| !m.is_shadowed()) {
         let f = m.default_location();
         if f.path().is_some_and(|p| p.as_os_str() == "/" || p.starts_with("/boot")) {
@@ -107,11 +111,32 @@ pub fn discos() -> Vec<Aparelho> {
         let e = f.uri_scheme().unwrap_or_default();
         let icone = if ["smb", "sftp", "ftp", "ftps", "dav", "davs", "network", "nfs"].contains(&e.as_str()) { "network-server" } else if !f.is_native() { "smartphone" }
             else if m.drive().is_some_and(|d| d.is_removable() || d.is_media_removable()) { "drive-removable-media-usb" } else { "drive-harddisk" };
-        v.push(Aparelho { nome: limpo(&m.name()), icone, file: Some(f), mount: Some(m), volume: None });
+        v.push(Aparelho { nome: limpo(&m.name()), icone, file: Some(f), mount: Some(m), volume: None, disco: None });
     }
     for x in mon.volumes().into_iter().filter(|v| v.get_mount().is_none() && v.can_mount()) {
         let tira = x.drive().is_some_and(|d| d.is_removable() || d.is_media_removable());
-        v.push(Aparelho { nome: limpo(&x.name()), icone: if tira { "drive-removable-media-usb" } else { "drive-harddisk" }, file: None, mount: None, volume: Some(x) });
+        v.push(Aparelho { nome: limpo(&x.name()), icone: if tira { "drive-removable-media-usb" } else { "drive-harddisk" }, file: None, mount: None, volume: Some(x), disco: None });
+    }
+    // Aquele serviço esconde discos do /etc/fstab, discos sem formato e, se parar, todos. Aqui entra o que faltou, direto
+    // do serviço de discos do sistema.
+    let conhecidos = discos::conhecidos();
+    for a in &mut v {
+        let (dev, onde) = (a.dev(), a.file.as_ref().and_then(|f| f.path()));
+        a.disco = conhecidos.iter().find(|d| onde.as_ref().map_or(dev.as_ref() == Some(&d.dev), |p| d.onde.contains(p))).cloned();
+    }
+    let vistos: Vec<String> = v.iter().filter_map(|a| a.dev()).collect();
+    for d in conhecidos.into_iter().filter(|d| d.mostra && !vistos.contains(&d.dev) && (d.base.is_empty() || !vistos.contains(&d.base))) {
+        if v.iter().any(|a| a.disco.as_ref().is_some_and(|x| x.obj == d.obj)) {
+            continue;
+        }
+        v.push(Aparelho { nome: discos::nome_de(&d), icone: if d.tira { "drive-removable-media-usb" } else { "drive-harddisk" }, file: d.lugar().map(gio::File::for_path), mount: None, volume: None, disco: Some(d) });
+    }
+    for (p, rede) in discos::outros() {
+        let f = gio::File::for_path(&p);
+        if !v.iter().any(|a| a.file.as_ref().is_some_and(|x| x.equal(&f))) {
+            let nome = p.file_name().map(|n| limpo(&n.to_string_lossy())).unwrap_or_default();
+            v.push(Aparelho { nome, icone: if rede { "network-server" } else { "drive-harddisk" }, file: Some(f), mount: None, volume: None, disco: None });
+        }
     }
     v
 }
@@ -119,7 +144,13 @@ pub fn discos() -> Vec<Aparelho> {
 /// Clique abre (conectando antes, se preciso) e botão direito mostra as opções do disco.
 pub fn ligar_disco(b: &gtk::Button, a: &Aparelho, j: &Rc<Janela>) {
     let j1 = Rc::downgrade(j);
+    // Disco comum: o serviço do sistema conecta. Os com senha continuam pelo cofre, quando ele os conhece.
+    let direto = a.disco.clone().filter(|d| a.volume.is_none() || !d.cripto && !d.cru());
     match (&a.file, a.volume.clone()) {
+        (None, _) if direto.is_some() => {
+            let d = direto.unwrap();
+            b.connect_clicked(move |_| if let Some(j) = j1.upgrade() { discos::abrir(d.clone(), &j) });
+        }
         (Some(f), _) => {
             let f = f.clone();
             b.connect_clicked(move |_| if let Some(j) = j1.upgrade() { j.painel().ir(&f) });
@@ -135,7 +166,7 @@ pub fn ligar_disco(b: &gtk::Button, a: &Aparelho, j: &Rc<Janela>) {
                     match r {
                         Ok(()) => if let (Some(j), Some(m)) = (j1.upgrade(), v1.get_mount()) { j.painel().ir(&m.default_location()) },
                         Err(e) if e.matches(gio::IOErrorEnum::FailedHandled) => {}
-                        Err(e) => dialogos::aviso("Não consegui conectar o disco", e.message()),
+                        Err(e) => dialogos::aviso("Não consegui conectar o disco", &discos::explicar(&e)),
                     }
                 });
             });
@@ -207,6 +238,8 @@ impl Lateral {
                 glib::idle_add_local_once(|| { super::refazer_laterais(); super::paginas() });
             };
             externos();
+            thread_local!(static UMA: Cell<bool> = const { Cell::new(false) });
+            if !UMA.replace(true) { discos::acompanhar() }
             self.monitor.connect_mount_added(move |_, _| avisa());
             self.monitor.connect_mount_removed(move |_, _| avisa());
             self.monitor.connect_volume_added(move |_, _| avisa());
@@ -225,7 +258,9 @@ impl Lateral {
                 v.push((ic, nome_do_local(&f), f));
             }
         }
-        v.push(("user-trash", "Lixeira".into(), gio::File::for_uri("trash:///")));
+        if !super::escolher::ativo() {
+            v.push(("user-trash", "Lixeira".into(), gio::File::for_uri("trash:///")));
+        }
         for (ic, n, f) in v {
             let (b, _) = self.botao(j, &simbolo(ic), &n, &f);
             self.abre(j, &b, &f);
@@ -366,7 +401,7 @@ impl Lateral {
     }
 
     fn disco(&self, j: &Rc<Janela>, a: &Aparelho) {
-        let dica = a.file.as_ref().map(|f| limpo(&f.parse_name())).unwrap_or("Clique para conectar".into());
+        let dica = a.file.as_ref().map(|f| limpo(&f.parse_name())).unwrap_or(if a.disco.as_ref().is_some_and(|d| d.cru()) { "Sem formato conhecido. Clique para saber mais" } else { "Clique para conectar" }.into());
         let (b, l) = self.linha(&simbolo(a.icone), &a.nome, &dica);
         ligar_disco(&b, a, j);
         let Some(f) = &a.file else {
@@ -395,6 +430,8 @@ impl Lateral {
         if let Some(m) = a.solta() {
             let j1 = Rc::downgrade(j);
             l.append(&botao("media-eject", "Desconectar com segurança", move |_| if let Some(j) = j1.upgrade() { discos::soltar(&j, &m) }));
+        } else if let Some(d) = a.disco.clone().filter(|d| a.mount.is_none() && d.tira && d.lugar().is_some()) {
+            l.append(&botao("media-eject", "Desconectar com segurança", move |_| discos::soltar_direto(&d)));
         }
     }
 
@@ -405,11 +442,13 @@ impl Lateral {
 }
 
 /// Guarda quais lugares não podem deixar miniaturas no disco do sistema.
-fn externos() {
-    let v: Vec<PathBuf> = gio::VolumeMonitor::get().mounts().into_iter().filter_map(|m| {
+pub fn externos() {
+    let mut v: Vec<PathBuf> = gio::VolumeMonitor::get().mounts().into_iter().filter_map(|m| {
         let fora = m.drive().is_none_or(|d| d.is_removable() || d.is_media_removable()) || m.volume().and_then(|v| v.identifier("unix-device")).is_some_and(|d| d.starts_with("/dev/dm-") || d.starts_with("/dev/mapper"));
         m.default_location().path().filter(|_| fora)
     }).filter(|p| p.as_os_str() != "/" && !p.starts_with("/home") && !glib::home_dir().starts_with(p)).collect();
+    v.extend(discos::conhecidos().into_iter().filter(|d| d.tira || !d.base.is_empty()).flat_map(|d| d.onde).filter(|p| discos::lugar_comum(p) && !glib::home_dir().starts_with(p)));
+    v.extend(discos::de_rede());
     super::isolado::sem_rastro(v);
 }
 

@@ -1,5 +1,18 @@
 # Histórico
 
+## 0.1.0 beta 5 — 27/12/2026
+
+- Janela de abrir e salvar: quando o Gurim Files é o gerenciador padrão, os outros programas usam a janela dele para anexar, enviar e salvar. Vale depois de entrar de novo na sessão. Se ela falhar, ou se o padrão for outro, abre a do Plasma. Dá para desligar em Configurações.
+- O menu do botão direito não trava mais quando o disco está ocupado. Antes, a janela esperava a gravação das preferências terminar.
+- Passar o mouse por um item com submenu não faz mais o próximo clique se perder: antes, a opção clicada não respondia e o menu continuava aberto.
+- Todos os discos aparecem: os registrados no `/etc/fstab` fora de `/media`, os sem formato, as pastas de rede ligadas pelo sistema e também quando o serviço de volumes do GNOME para.
+- Disco com Windows hibernado abre só para leitura, com aviso, e “Corrigir erros” não toca nele: o reparo do sistema recusava esses discos, mas já depois de gravar neles.
+- Um disco registrado para ligar com o computador não pode ser formatado, e nada mexe num disco enquanto há arquivos sendo gravados.
+- Avisos sempre abrem sobre a janela do programa.
+- Renomear, criar, colorir, etiquetar e criar atalhos também não seguram mais a janela.
+- Clicar num espaço vazio desfaz a seleção, também no espaço entre os ícones.
+- As miniaturas guardadas na memória têm um limite em bytes.
+
 ## 0.1.0 beta 4 — 27/12/2026
 
 - O menu do botão direito abre inteiro na tela: perto da borda, sobe até caber, sem barra de rolagem.

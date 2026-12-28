@@ -8,6 +8,7 @@ mod desfoque;
 mod dialogos;
 mod discos;
 mod enviar;
+mod escolher;
 mod estilo;
 mod ia;
 mod isolado;
@@ -24,9 +25,11 @@ mod servicos;
 mod tocador;
 mod verificar;
 mod visao;
+#[cfg(feature = "falhas")]
+pub mod vigia;
 
 use comum::*;
-use config::{cfg, mudar, Exibicao, Inicio, Modo};
+use config::{cfg, mudar, virar_painel, Exibicao, Inicio, Modo};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use painel::Painel;
@@ -34,6 +37,16 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 pub const ID: &str = "io.github.gurim.Files";
+pub use comum::enganoso;
+
+/// Janela de abrir ou salvar, pedida pelo serviço do portal.
+pub fn escolher() -> glib::ExitCode {
+    escolher::rodar()
+}
+/// A pessoa quer a nossa janela de abrir e salvar? Lido na hora, para valer sem reiniciar nada.
+pub fn janela_ligada() -> bool {
+    config::do_disco().escolher
+}
 
 /// "0.1.0-beta.1" vira "0.1.0 beta 1".
 pub fn versao() -> String {
@@ -75,6 +88,8 @@ pub struct Janela {
     tocador: Rc<tocador::Tocador>,
     fechando: Cell<bool>,
     a_guardar: Cell<bool>,
+    /// Só na janela de abrir e salvar.
+    escolha: Option<escolher::Rodape>,
 }
 
 thread_local! {
@@ -150,16 +165,22 @@ fn icones() -> std::path::PathBuf {
     "/usr/share/gurim-files/icones".into()
 }
 
+fn preparar() {
+    if let Some(t) = gdk::Display::default() {
+        gtk::IconTheme::for_display(&t).add_search_path(icones());
+    }
+    gtk::Window::set_default_icon_name("gurim-files");
+    estilo::iniciar();
+}
+
 pub fn rodar() -> glib::ExitCode {
     glib::set_application_name("Gurim Files");
     glib::set_prgname(Some(ID));
     let app = gtk::Application::builder().application_id(ID).flags(gio::ApplicationFlags::HANDLES_OPEN).build();
     app.connect_startup(|_| {
-        if let Some(t) = gdk::Display::default() {
-            gtk::IconTheme::for_display(&t).add_search_path(icones());
-        }
-        gtk::Window::set_default_icon_name("gurim-files");
-        estilo::iniciar();
+        preparar();
+        #[cfg(feature = "falhas")]
+        { vigia::iniciar(); vigia::ordens(); }
         isolado::limpar_antigas(false);
         operacoes::ouvir(|x| {
             cada(|j| j.copia.mostrar(x));
@@ -201,7 +222,9 @@ pub fn rodar() -> glib::ExitCode {
             }
         }
     });
-    app.run()
+    let r = app.run();
+    config::terminar();
+    r
 }
 
 /// Onde a janela abre, conforme as Configurações. O que não existe mais vira a pasta pessoal.
@@ -219,9 +242,9 @@ fn inicio() -> Vec<gio::File> {
 
 impl Janela {
     pub fn nova(app: &gtk::Application, local: &gio::File) -> Rc<Self> {
-        let (l, a) = cfg(|c| (c.largura.clamp(760, 3000), c.altura.clamp(480, 2000)));
+        let (l, a) = cfg(|c| if escolher::ativo() { (c.esc_largura.clamp(760, 3000), c.esc_altura.clamp(480, 2000)) } else { (c.largura.clamp(760, 3000), c.altura.clamp(480, 2000)) });
         let win = gtk::ApplicationWindow::builder().application(app).title("Gurim Files").default_width(l).default_height(a).build();
-        if cfg(|c| c.maximizada) {
+        if cfg(|c| c.maximizada) && !escolher::ativo() {
             win.maximize();
         }
         win.add_css_class("gf");
@@ -238,8 +261,8 @@ impl Janela {
             pe: rotulo("", ""), livre: rotulo("", ""), copia: lateral::Copia::nova(), recado: Cell::new(0),
             zoom: gtk::Scale::with_range(gtk::Orientation::Horizontal, 48.0, 176.0, 8.0),
             divisa: [gtk::Paned::new(gtk::Orientation::Horizontal), gtk::Paned::new(gtk::Orientation::Horizontal)], base_info: Cell::new(0),
-            olho: botao("painel-direito", "Mostrar ou ocultar o painel de informações (F11)", |_| { mudar(|c| c.painel = !c.painel); atualizar_todas() }),
-            tocador: tocador::Tocador::novo(), fechando: Cell::new(false), a_guardar: Cell::new(false),
+            olho: botao("painel-direito", "Mostrar ou ocultar o painel de informações (F11)", |_| { virar_painel(); atualizar_todas() }),
+            tocador: tocador::Tocador::novo(), fechando: Cell::new(false), a_guardar: Cell::new(false), escolha: escolher::Rodape::novo(),
         });
         j.montar();
         JANELAS.with_borrow_mut(|v| v.push(j.clone()));
@@ -319,7 +342,9 @@ impl Janela {
         barra.append(&self.formas);
         let d = caixa(gtk::Orientation::Horizontal, 2, "");
         d.append(&botao("edit-find", "Procurar (Ctrl+F)", com(|j| j.abrir_busca(None))));
-        d.append(&botao("view-split-left-right", "Dividir a tela (F3)", com(|j| j.dividir(None))));
+        if self.escolha.is_none() {
+            d.append(&botao("view-split-left-right", "Dividir a tela (F3)", com(|j| j.dividir(None))));
+        }
         d.append(&self.olho);
         let j = Rc::downgrade(self);
         d.append(&botao("application-menu", "Menu", move |b| if let Some(j) = j.upgrade() { j.menu(b) }));
@@ -328,6 +353,9 @@ impl Janela {
         q.set_valign(gtk::Align::Center);
         for (ic, t, f) in [("window-minimize", "Minimizar", (|j| j.win.minimize()) as fn(&Rc<Janela>)),
             ("window-maximize", "Maximizar", |j| if j.win.is_maximized() { j.win.unmaximize() } else { j.win.maximize() }), ("window-close", "Fechar", |j| j.win.close())] {
+            if self.escolha.is_some() && ic != "window-close" {
+                continue;
+            }
             let b = botao(ic, t, com(f));
             b.add_css_class("jan");
             q.append(&b);
@@ -340,8 +368,10 @@ impl Janela {
             barra.append(&q);
             self.win.set_titlebar(Some(&gtk::WindowHandle::builder().child(&barra).build()));
         }
-        let ra = gtk::ScrolledWindow::builder().child(&self.faixa_abas).vscrollbar_policy(gtk::PolicyType::Never).hscrollbar_policy(gtk::PolicyType::External).build();
-        v.append(&ra);
+        match &self.escolha {
+            Some(e) => v.append(&e.faixa),
+            None => v.append(&gtk::ScrolledWindow::builder().child(&self.faixa_abas).vscrollbar_policy(gtk::PolicyType::Never).hscrollbar_policy(gtk::PolicyType::External).build()),
+        }
         self.busca.set_visible(false);
         self.busca.append(&simbolo("edit-find"));
         self.procurar.set_valign(gtk::Align::Center);
@@ -427,12 +457,44 @@ impl Janela {
         r.append(&self.zoom);
         r.append(&self.livre);
         v.append(&r);
+        if let Some(e) = &self.escolha {
+            v.append(&e.pe);
+            e.ligar(self);
+        }
         self.win.set_child(Some(&v));
+        // Clicar num lugar vazio, dentro ou fora da lista, desfaz a seleção.
+        let g = gtk::GestureClick::new();
+        let j = Rc::downgrade(self);
+        g.connect_released(move |g, _, x, y| {
+            let (Some(j), Some(w)) = (j.upgrade(), g.widget()) else { return };
+            let m = g.current_event_state();
+            if menu::aberto() || m.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK) {
+                return;
+            }
+            let mut p = w.pick(x, y, gtk::PickFlags::DEFAULT);
+            while let Some(x) = p.filter(|x| *x != w) {
+                // Num item, num botão ou no painel de informações, a seleção continua.
+                if x.is::<gtk::Button>() || x.is::<gtk::Editable>() || x.is::<gtk::Range>() || x.is::<gtk::Scrollbar>() || x.has_css_class("celula") || x.has_css_class("linha") || x.has_css_class("prev") || x.has_css_class("tocador")
+                    || x.has_css_class("escolher-pe") || x.css_name() == "row" || x.css_name() == "child" && x.first_child().is_some_and(|c| c.has_css_class("celula") || c.has_css_class("linha")) {
+                    return;
+                }
+                p = x.parent();
+            }
+            j.painel().desmarcar();
+        });
+        v.add_controller(g);
 
         self.teclas();
         let j = Rc::downgrade(self);
         self.win.connect_close_request(move |w| {
             let Some(eu) = j.upgrade() else { return glib::Propagation::Proceed };
+            if eu.escolha.is_some() {
+                eu.tocador.fechar();
+                eu.guardar();
+                escolher::desistir();
+                JANELAS.with_borrow_mut(|v| v.clear());
+                return glib::Propagation::Proceed;
+            }
             let n = eu.abas.borrow().len();
             if n > 1 && cfg(|c| c.confirmar_fechar && c.inicio != Inicio::Ultima) && !eu.fechando.get() {
                 let (e1, w1) = (Rc::downgrade(&eu), w.clone());
@@ -483,6 +545,9 @@ impl Janela {
     }
 
     pub fn nova_aba(self: &Rc<Self>, f: &gio::File) {
+        if self.escolha.is_some() && !self.abas.borrow().is_empty() {
+            return self.painel().ir(f);
+        }
         let raiz = gtk::Paned::new(gtk::Orientation::Horizontal);
         let p = Painel::novo(self, f);
         raiz.set_start_child(Some(&p.raiz));
@@ -511,6 +576,9 @@ impl Janela {
     }
 
     pub fn dividir(self: &Rc<Self>, f: Option<&gio::File>) {
+        if self.escolha.is_some() {
+            return;
+        }
         let a = self.aba();
         if a.paineis.borrow().len() > 1 {
             if let Some(f) = f {
@@ -564,6 +632,13 @@ impl Janela {
     }
 
     fn menu(self: &Rc<Self>, b: &gtk::Button) {
+        if self.escolha.is_some() {
+            let p = self.painel();
+            if !e_pagina(&p.local()) {
+                menu::fundo(&p, &p.local(), b.upcast_ref(), b.width() as f64 / 2.0, b.height() as f64);
+            }
+            return;
+        }
         let m = menu::Menu::novo();
         let j = self.clone();
         m.item("window-new", "Nova janela", "Ctrl+N", move || if let Some(a) = app() { Janela::nova(&a, &j.painel().local()); });
@@ -594,6 +669,13 @@ impl Janela {
 
     /// Pastas abertas e tamanho da janela, para a próxima vez.
     fn guardar(&self) {
+        if self.escolha.is_some() {
+            let (l, a) = (self.win.width(), self.win.height());
+            if l > 0 && !self.win.is_maximized() && cfg(|c| (c.esc_largura, c.esc_altura) != (l, a)) {
+                mudar(|c| (c.esc_largura, c.esc_altura) = (l, a));
+            }
+            return;
+        }
         let ult: Vec<String> = self.abas.borrow().iter().filter_map(|a| a.paineis.borrow().first().map(|p| p.local().uri().to_string())).filter(|u| u.starts_with("file:") || u.starts_with("computador:")).collect();
         let max = self.win.is_maximized();
         let (l, a) = if max || self.win.width() == 0 { cfg(|c| (c.largura, c.altura)) } else { (self.win.width(), self.win.height()) };
@@ -616,7 +698,9 @@ impl Janela {
         }
         let p = self.painel();
         let (local, (modo, forma)) = (p.local(), p.modo());
-        self.win.set_title(Some(&format!("{} — Gurim Files", nome_do_local(&local))));
+        if self.escolha.is_none() {
+            self.win.set_title(Some(&format!("{} — Gurim Files", nome_do_local(&local))));
+        }
         let (a, b, c) = p.pode();
         [a, b, c].into_iter().zip(&self.nav).for_each(|(x, w)| w.set_sensitive(x));
         let marcar = |b: &gtk::Box, k: usize| {
@@ -632,7 +716,9 @@ impl Janela {
         self.formas.set_visible(modo == Modo::Tradicional);
         self.zoom.set_visible(modo == Modo::Tradicional && forma == Exibicao::Icones);
         self.migalhas(&local);
-        self.desenhar_abas();
+        if self.escolha.is_none() {
+            self.desenhar_abas();
+        }
         self.lateral.marcar(&local);
         let aba = self.aba();
         let dois = aba.paineis.borrow().len() > 1;
@@ -641,7 +727,7 @@ impl Janela {
         }
         let sel = p.selecao();
         // Em janela estreita, os arquivos têm preferência sobre o painel.
-        let cabe = cfg(|c| c.painel) && !dois && (self.win.width() == 0 || self.win.width() >= 980);
+        let cabe = config::painel() && !dois && (self.win.width() == 0 || self.win.width() >= 980);
         if self.info.raiz.is_visible() != cabe {
             self.info.raiz.set_visible(cabe);
             if cabe {
@@ -650,10 +736,13 @@ impl Janela {
                 glib::idle_add_local_once(move || if let Some(j) = j.upgrade() { j.por_info() });
             }
         }
-        if cfg(|c| c.painel) { self.olho.add_css_class("on") } else { self.olho.remove_css_class("on") }
+        if config::painel() { self.olho.add_css_class("on") } else { self.olho.remove_css_class("on") }
         self.olho.set_sensitive(!dois);
         if cabe {
             self.info.mostrar(&p, &sel, modo == Modo::Colunas);
+        }
+        if let Some(e) = &self.escolha {
+            e.atualizar(&local, &sel);
         }
         if self.recado.get() == 0 {
             let mut t = plural(p.total() as usize, "item", "itens");
@@ -771,6 +860,15 @@ impl Janela {
             p.raiz.child_focus(gtk::DirectionType::TabForward);
             return true;
         }
+        if self.escolha.is_some() {
+            match (t.to_lower(), c, s, a) {
+                (K::Escape, ..) | (K::w, true, false, false) => { self.win.close(); return true }
+                (K::t | K::n, true, false, false) | (K::Tab | K::ISO_Left_Tab | K::comma, true, _, false) | (K::F3 | K::F4, false, _, false) | (K::Return, false, false, true) => return true,
+                (K::c | K::x | K::v | K::z, true, _, false) | (K::F2 | K::Delete, false, _, false) => return !escrevendo,
+                (K::a, true, false, false) if !escrevendo && escolher::um_so() => return true,
+                _ => {}
+            }
+        }
         let w: gtk::Window = self.win.clone().upcast();
         let na_pagina = e_pagina(&p.local());
         match (t.to_lower(), c, s, a) {
@@ -795,7 +893,7 @@ impl Janela {
             (K::_4, true, _, false) => self.modo(Modo::Colunas, None),
             (K::F3, false, _, false) => self.dividir(None),
             (K::F5, false, _, false) => p.montar(),
-            (K::F11, false, _, false) => { mudar(|c| c.painel = !c.painel); atualizar_todas() }
+            (K::F11, false, _, false) => { virar_painel(); atualizar_todas() }
             (K::F4, false, _, false) => if let Some(d) = p.local().path() { acoes::terminal(&d) },
             (K::Left, false, _, true) => p.voltar(),
             (K::Right, false, _, true) => p.avancar(),

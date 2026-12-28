@@ -90,6 +90,9 @@ impl Lista {
             if !lixo && !cfg(|c| c.ocultos) && (i.boolean("standard::is-hidden") || i.boolean("standard::is-backup")) {
                 return false;
             }
+            if !super::escolher::passa(i) {
+                return false;
+            }
             let t = t.borrow();
             t.is_empty() || sem_acento(&i.display_name()).contains(t.as_str())
         });
@@ -312,6 +315,8 @@ pub fn celula(l: &Rc<Lista>, forma: Forma, ouvinte: Rc<dyn Ouvinte>) -> gtk::Sig
             raiz = caixa(gtk::Orientation::Vertical, 7, "celula");
             let larg = lado * 3 / 2 + 24;
             raiz.set_size_request(larg + 8, -1);
+            // Só o ícone e o nome são o item: em volta é espaço vazio, onde dá para clicar fora ou puxar a caixa de seleção.
+            raiz.set_halign(gtk::Align::Center);
             nome.set_wrap(true);
             nome.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             nome.set_lines(linhas);

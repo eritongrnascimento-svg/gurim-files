@@ -74,7 +74,10 @@ window.gf gridview > child, window.gf listview > row { border-radius: 4px; backg
 window.gf gridview > child:hover, window.gf listview > row:hover { background: var(--c1); }
 window.gf gridview > child:selected, window.gf listview > row:selected { background: var(--a2); border-color: var(--al); font-weight: 600; }
 window.gf listview.antes > row:selected { background: var(--c2); border-color: transparent; box-shadow: inset 2px 0 var(--ac); }
-window.gf .celula { padding: 8px 4px; }
+window.gf .celula { padding: 8px 4px; border-radius: 4px; border: 1px solid transparent; }
+window.gf gridview.icones > child, window.gf gridview.icones > child:hover, window.gf gridview.icones > child:selected { background: none; border-color: transparent; }
+window.gf .celula:hover { background: var(--c1); }
+window.gf child:selected > .celula { background: var(--a2); border-color: var(--al); }
 window.gf rubberband { background: var(--a2); border: 1px solid var(--al); border-radius: 3px; }
 window.gf .linha { padding: 0 9px; min-height: 32px; }
 window.gf .solta { background: var(--a2); border-radius: 4px; }
@@ -114,6 +117,9 @@ window.gf dropdown popover > contents { background: var(--mn); color: var(--tx);
 window.gf .prev { min-width: 200px; padding: 0 16px 14px 16px; background: var(--c1); }
 window.gf .foto { border-radius: 4px; border: 1px solid var(--l1); }
 window.gf .par { border-bottom: 1px solid var(--l1); padding: 8px 0; }
+window.gf .escolher-topo { min-height: 34px; padding: 0 16px; border-bottom: 1px solid var(--l1); }
+window.gf .escolher-pe { border-top: 1px solid var(--l1); padding: 5px 0; }
+window.gf .escolher-linha { min-height: 40px; padding: 3px 14px; }
 window.gf .rodape { min-height: 31px; border-top: 1px solid var(--l1); padding: 0 14px; font-size: 12px; color: var(--sv); }
 window.gf scale { min-height: 0; padding: 0; }
 window.gf scale trough { background: var(--l2); min-height: 3px; border: none; }

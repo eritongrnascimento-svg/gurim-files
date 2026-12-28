@@ -164,9 +164,11 @@ pub fn desfazer() {
             }
         }
         Volta::Renomeou(de, para) => {
-            if let Err(e) = motor::renomear(&para, de.file_name().unwrap_or_default()) {
-                dialogos::aviso("Não deu para desfazer", &e);
-            }
+            glib::spawn_future_local(async move {
+                if let Ok(Err(e)) = gio::spawn_blocking(move || motor::renomear(&para, de.file_name().unwrap_or_default())).await {
+                    dialogos::aviso("Não deu para desfazer", &e);
+                }
+            });
         }
         Volta::Lixeira(l) => {
             let f = achar_na_lixeira(&l);
@@ -394,6 +396,8 @@ impl Ops {
         if let Some(p) = it.cartao.parent().and_downcast::<gtk::Box>() {
             p.remove(&it.cartao);
         }
+        #[cfg(feature = "falhas")]
+        eprintln!("FIM feitos={} cancelado={} erros={:?}", fim.rel.feitos, fim.rel.cancelado, fim.rel.erros);
         if let Some(v) = fim.volta {
             anotar_volta(v);
         }

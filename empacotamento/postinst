@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+# Põe a janela de abrir e salvar do Gurim Files na frente da do Plasma. O resto fica como o Plasma escolheu: o arquivo é
+# refeito a partir do dele, também quando ele muda. Um arquivo que a pessoa criou ou mudou não é tocado.
+O=/usr/share/xdg-desktop-portal/kde-portals.conf
+D=/etc/xdg/xdg-desktop-portal/kde-portals.conf
+M='# Feito pelo Gurim Files. Sai junto com ele.'
+case "$1" in
+configure|triggered)
+    if [ -f "$O" ] && { [ ! -e "$D" ] || [ "$(head -n 1 "$D")" = "$M" ]; }; then
+        mkdir -p "${D%/*}"
+        { echo "$M"; awk '/^org\.freedesktop\.impl\.portal\.FileChooser=/ { next } { print } /^\[preferred\]/ { print "org.freedesktop.impl.portal.FileChooser=gurim-files;kde;" }' "$O"; } > "$D.gurim-novo"
+        chmod 644 "$D.gurim-novo"
+        mv -f "$D.gurim-novo" "$D"
+    fi
+    ;;
+esac

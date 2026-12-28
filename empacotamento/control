@@ -1,11 +1,11 @@
 Package: gurim-files
-Version: 0.1.0~beta4
+Version: 0.1.0~beta5
 Section: utils
 Priority: optional
 Architecture: amd64
 Maintainer: Gurim OS <contato@gurimos.cloud>
-Depends: @SHLIBS@, bubblewrap, gvfs, gvfs-backends
-Recommends: 7zip, dosfstools, exfatprogs, ffmpeg, gvfs-fuse, heif-thumbnailer, libgsf-bin, librsvg2-bin, ntfs-3g, openssh-client, pkexec, poppler-utils, pulseaudio-utils, squashfs-tools, udisks2
+Depends: @SHLIBS@, bubblewrap, gvfs, gvfs-backends, udisks2
+Recommends: xdg-desktop-portal, 7zip, dosfstools, exfatprogs, ffmpeg, gvfs-fuse, heif-thumbnailer, libgsf-bin, librsvg2-bin, ntfs-3g, openssh-client, pkexec, poppler-utils, pulseaudio-utils, squashfs-tools
 Suggests: clamav, wsdd
 Homepage: https://github.com/eritongrnascimento-svg/gurim-files
 Description: gerenciador de arquivos do Gurim OS (beta)
@@ -15,6 +15,9 @@ Description: gerenciador de arquivos do Gurim OS (beta)
  Conecta a servidores (SFTP, Windows, NAS, WebDAV e FTP), toca áudio e
  vídeo num mini player, cuida de discos e pendrives e procura vírus e
  arquivos com defeito.
+ .
+ É também a janela de abrir e salvar dos outros programas, quando é o
+ gerenciador de arquivos padrão.
  .
  Cada cópia é gravada num arquivo temporário, relida do disco e comparada
  antes de receber o nome final. Ao mover entre discos, o original só sai

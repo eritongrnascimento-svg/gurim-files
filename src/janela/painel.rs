@@ -26,6 +26,8 @@ pub struct Painel {
     eu: RefCell<Weak<Painel>>,
     /// Listas de onde um arrasto saiu. Se sumissem no meio dele, o arrasto seria cancelado.
     guardadas: RefCell<Vec<gtk::Widget>>,
+    /// O item marcado, quando só um pode ser escolhido.
+    unico: Cell<u32>,
 }
 
 struct Ouv(Weak<Painel>);
@@ -57,7 +59,7 @@ impl Painel {
         let p = Rc::new(Painel {
             raiz, corpo, janela: Rc::downgrade(janela), local: RefCell::new(local.clone()), tras: Default::default(), frente: Default::default(),
             listas: Default::default(), colunas: Default::default(), foco: Cell::new(None), trava: Trava(Cell::new(false)), escolher: RefCell::new(None),
-            busca: Cell::new(0), eu: RefCell::new(Weak::new()), guardadas: Default::default(),
+            busca: Cell::new(0), eu: RefCell::new(Weak::new()), guardadas: Default::default(), unico: Cell::new(u32::MAX),
         });
         *p.eu.borrow_mut() = Rc::downgrade(&p);
         let g = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
@@ -95,11 +97,14 @@ impl Painel {
         self.local.borrow().clone()
     }
     pub fn modo(&self) -> (Modo, Exibicao) {
+        if super::escolher::ativo() {
+            return cfg(|c| c.esc_modo.unwrap_or((c.modo, c.exibicao)));
+        }
         cfg(|c| if c.lembrar_por_pasta { c.por_pasta.get(self.local().uri().as_str()).copied() } else { None }.unwrap_or((c.modo, c.exibicao)))
     }
     pub fn mudar_modo(&self, m: Modo, e: Exibicao) {
         let u = self.local().uri().to_string();
-        mudar(|c| if c.lembrar_por_pasta { c.por_pasta.insert(u, (m, e)); } else { c.modo = m; c.exibicao = e; });
+        mudar(|c| if super::escolher::ativo() { c.esc_modo = Some((m, e)); } else if c.lembrar_por_pasta { c.por_pasta.insert(u, (m, e)); } else { c.modo = m; c.exibicao = e; });
         self.montar();
     }
 
@@ -193,6 +198,13 @@ impl Painel {
             l.sel.select_all();
         }
     }
+    pub fn desmarcar(&self) {
+        if let Some(l) = self.lista_atual().filter(|l| l.sel.selection().size() > 0) {
+            // Nas Colunas, a pasta marcada à esquerda é o caminho até aqui: só a escolha da pessoa sai.
+            self.trava.com(|| { l.sel.unselect_all(); });
+            self.avisar();
+        }
+    }
     pub fn nova_ordem(&self) {
         // Nos Detalhes, o título da coluna também mostra a ordem.
         if self.modo() == (Modo::Tradicional, Exibicao::Detalhes) { self.montar() } else { self.refazer() }
@@ -215,6 +227,7 @@ impl Painel {
         match a {
             [um] if um.pasta() => self.ir(&um.file),
             [um] if um.mime() == "inode/directory" => self.ir(&um.file),
+            _ if super::escolher::ativo() => super::escolher::confirmar(&j),
             v if v.len() > 12 => super::dialogos::aviso("Muitos itens de uma vez", "Escolha até 12 itens para abrir juntos."),
             v => {
                 for x in v {
@@ -325,6 +338,16 @@ impl Painel {
             if p.trava.0.get() {
                 return;
             }
+            let b = s.selection();
+            if super::escolher::um_so() && b.size() > 1 {
+                // Fica o que a pessoa marcou por último.
+                if let Some(k) = (0..b.size()).map(|k| b.nth(k as u32)).find(|k| *k != p.unico.get()) {
+                    p.unico.set(k);
+                    p.trava.com(|| { s.select_item(k, true); });
+                }
+            } else if b.size() == 1 {
+                p.unico.set(b.nth(0));
+            }
             if let Some(k) = coluna {
                 if s.selection().size() > 0 {
                     p.escolheu_na_coluna(k);
@@ -339,6 +362,22 @@ impl Painel {
                 p.trava.com(|| { l.sel.unselect_all(); });
                 p.avisar();
                 menu::fundo(&p, &l.local, w.upcast_ref(), x, y);
+            }
+        });
+        o.add_controller(g);
+        // Em volta do ícone também é vazio, mas para o GTK ainda é o item: aqui o clique não chega nele.
+        let g = gtk::GestureClick::builder().button(1).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let (p, w) = (self.eu.borrow().clone(), o.downgrade());
+        g.connect_released(move |g, n, x, y| {
+            let (Some(p), Some(w)) = (p.upgrade(), w.upgrade()) else { return };
+            if !w.pick(x, y, gtk::PickFlags::DEFAULT).is_some_and(|x| x.css_name() == "child") {
+                return;
+            }
+            g.set_state(gtk::EventSequenceState::Claimed);
+            if n == 2 && cfg(|c| c.duplo_sobe) {
+                p.subir();
+            } else if !g.current_event_state().intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK) {
+                p.desmarcar();
             }
         });
         o.add_controller(g);
@@ -451,6 +490,9 @@ impl Painel {
         let v = gtk::GridView::builder().model(&l.sel).factory(&celula(l, forma, self.ouvinte())).enable_rubberband(true)
             .single_click_activate(um).min_columns(1).max_columns(if forma == Forma::Icone { 24 } else { 5 }).build();
         v.set_vscroll_policy(gtk::ScrollablePolicy::Natural);
+        if forma == Forma::Icone {
+            v.add_css_class("icones");
+        }
         v.connect_activate(move |_, k| ativar(k));
         self.cercar(l, &v, None)
     }

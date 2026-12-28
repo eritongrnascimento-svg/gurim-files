@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.gurimfiles
+Exec=/usr/bin/gurim-files --portal
+SystemdService=gurim-files-portal.service
