@@ -2,7 +2,7 @@
 //! de administrador, quando precisa, é pedida pela janela do próprio sistema.
 use super::comum::*;
 use super::menu::Menu;
-use super::{acoes, dialogos, Janela};
+use super::{acoes, dialogos, fundo, Janela};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use glib::variant::ObjectPath;
@@ -259,6 +259,8 @@ async fn conectar(d: &Disco) -> Result<PathBuf, glib::Error> {
 const WINDOWS: &str = "O Windows foi desligado pela metade (inicialização rápida ou hibernação), ou o disco precisa de conserto. Gravar nele agora poderia estragar arquivos.\n\nPara usar normalmente, ligue o Windows e escolha Reiniciar. Enquanto isso, dá para ver e copiar os arquivos sem mudar nada.\n\nSe este disco não é usado para ligar o Windows, use “Corrigir erros” no botão direito dele.";
 /// Conecta e abre. Um disco do Windows que ficou hibernado não pode ser gravado sem risco: aí só a leitura é oferecida.
 pub fn abrir(d: Disco, j: &Rc<Janela>) {
+    // Solto para ser verificado: ligar agora atrapalharia o trabalho.
+    if d.onde.is_empty() && !livre_agora(&d) { return }
     let j = j.clone();
     if d.cru() {
         return dialogos::aviso("Disco sem formato conhecido", &format!("O computador encontrou este disco ({}{}), mas não reconhece o que há nele. Ele pode ser novo, ou ter arquivos de outro sistema.\n\nSe for novo, use “Formatar” no botão direito. Se tiver arquivos, não formate.",
@@ -345,27 +347,41 @@ pub fn nome_de(d: &Disco) -> String {
     if d.onde.iter().any(|p| p == Path::new("/")) { "Sistema".into() } else if !d.nome.is_empty() { d.nome.clone() } else if d.cru() { format!("Disco sem formato ({})", tamanho(d.tamanho)) } else { format!("Disco de {}", tamanho(d.tamanho)) }
 }
 
-/// Janela com o que está acontecendo. Devolve o rótulo e a caixa de botões.
-fn trabalho(titulo: &str, j: &gtk::Window) -> (gtk::Window, gtk::Label, gtk::ProgressBar) {
+/// As janelas não ficam presas durante um trabalho em disco: aqui é que se evita começar outro no mesmo disco.
+fn livre_agora(d: &Disco) -> bool {
+    let Some(t) = fundo::no_disco(&d.obj) else { return true };
+    dialogos::aviso("Este disco está ocupado", &format!("{t}. Espere terminar ou pare pelo pé da lateral."));
+    false
+}
+
+/// Janela com o que está acontecendo. Pode ser fechada: o trabalho continua, e o andamento fica na lateral.
+fn trabalho(titulo: &str, fazendo: &str, d: &Disco, j: &gtk::Window) -> (Rc<fundo::Obra>, gtk::Label) {
     let (w, c) = dialogos::base(titulo, Some(j), 520, 200);
+    let o = fundo::nova(&format!("{fazendo} {}", nome_de(d)), Some(d.obj.clone()), &w, None);
     let l = rotulo("Trabalhando…", "suave");
     l.set_wrap(true);
     l.set_max_width_chars(60);
     c.append(&l);
     let b = gtk::ProgressBar::new();
     c.append(&b);
-    let b1 = b.downgrade();
-    // Vai e volta enquanto não há porcentagem.
-    glib::timeout_add_local(std::time::Duration::from_millis(120), move || match b1.upgrade() {
-        Some(b) if b.widget_name() != "certa" => { b.pulse(); glib::ControlFlow::Continue }
-        _ => glib::ControlFlow::Break,
+    let nota = rotulo("Pode fechar esta janela: o trabalho continua, e o andamento fica na lateral.", "suave");
+    nota.set_wrap(true);
+    nota.set_max_width_chars(60);
+    c.append(&nota);
+    let o1 = o.clone();
+    // Vai e volta: aqui o sistema não informa a porcentagem.
+    glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
+        if o1.terminou() { return glib::ControlFlow::Break }
+        b.pulse();
+        o1.andou(-1.0, "Em andamento");
+        glib::ControlFlow::Continue
     });
     w.present();
-    (w, l, b)
+    (o, l)
 }
 
-fn terminou(w: &gtk::Window, titulo: &str, t: &str) {
-    w.close();
+fn terminou(o: &fundo::Obra, titulo: &str, t: &str) {
+    o.fechar();
     dialogos::aviso(titulo, t);
     super::refazer_laterais();
 }
@@ -402,7 +418,7 @@ async fn hibernado(d: &Disco) -> Result<bool, glib::Error> {
 
 /// Verifica ou corrige o sistema de arquivos. O disco é solto antes e volta depois.
 pub fn conferir(d: Disco, corrigir: bool, j: gtk::Window) {
-    if gravando() { return }
+    if gravando() || !livre_agora(&d) { return }
     let t = if corrigir { "Corrigir o disco" } else { "Verificar o disco" };
     let n = nome_de(&d);
     dialogos::perguntar(&j.clone(), t, &format!("“{n}” será desconectado por alguns minutos para {}. Feche os arquivos abertos nele.{}", if corrigir { "corrigir os erros" } else { "ser conferido. Nada é mudado" },
@@ -421,7 +437,8 @@ pub fn conferir(d: Disco, corrigir: bool, j: gtk::Window) {
                 return dialogos::aviso(t, &f);
             }
             let Some(d) = o_mesmo(&d).await.filter(|_| !gravando()) else { return dialogos::aviso(t, MUDOU) };
-            let (w, l, _b) = trabalho(t, &j);
+            if !livre_agora(&d) { return }
+            let (w, l) = trabalho(t, if corrigir { "Corrigindo" } else { "Verificando" }, &d, &j);
             l.set_label(&format!("Trabalhando em “{}”. Não tire o disco nem desligue o computador.", nome_de(&d)));
             sair(&d);
             let estava = !d.onde.is_empty();
@@ -442,7 +459,7 @@ pub fn conferir(d: Disco, corrigir: bool, j: gtk::Window) {
 }
 
 fn formatar(d: Disco, j: gtk::Window) {
-    if gravando() { return }
+    if gravando() || !livre_agora(&d) { return }
     let (w, c) = dialogos::base("Formatar o disco", Some(&j), 560, 440);
     let k = caixa(gtk::Orientation::Vertical, 3, "cartao perigo");
     k.append(&rotulo("Formatar apaga tudo o que está neste disco.", "erro"));
@@ -476,8 +493,8 @@ fn formatar(d: Disco, j: gtk::Window) {
             const T: &str = "Formatar o disco";
             // Confere de novo agora: outro disco pode ter tomado o lugar deste desde que o menu abriu.
             let Some(a) = o_mesmo(&d).await.filter(|a| !a.sistema && !a.fixo && !a.so_leitura) else { return dialogos::aviso(T, MUDOU) };
-            if gravando() { return }
-            let (w, l, _b) = trabalho(T, &j);
+            if gravando() || !livre_agora(&a) { return }
+            let (w, l) = trabalho(T, "Formatando", &a, &j);
             l.set_label("Formatando. Não tire o disco nem desligue o computador.");
             sair(&a);
             let mut o = opcoes();
@@ -503,6 +520,7 @@ fn formatar(d: Disco, j: gtk::Window) {
 
 fn otimizar(d: Disco, j: gtk::Window) {
     let Some(p) = d.onde.first().cloned() else { return };
+    if !livre_agora(&d) { return }
     let (prog, args): (&str, Vec<&std::ffi::OsStr>) = match (d.ssd, d.fs.as_str()) {
         (true, _) => ("fstrim", vec!["-v".as_ref(), p.as_os_str()]),
         (false, "ext4") => ("e4defrag", vec![p.as_os_str()]),
@@ -511,7 +529,7 @@ fn otimizar(d: Disco, j: gtk::Window) {
     let (Some(k), Some(prog)) = (do_sistema("pkexec"), do_sistema(prog)) else { return dialogos::aviso("Otimizar", "Falta um programa do sistema para isso.") };
     let mut c = std::process::Command::new(k);
     c.arg(prog).args(args).stdin(std::process::Stdio::null());
-    let (w, l, _b) = trabalho("Otimizar o disco", &j);
+    let (w, l) = trabalho("Otimizar o disco", "Otimizando", &d, &j);
     l.set_label(if d.ssd { "Avisando ao SSD quais espaços estão livres. Os arquivos não são tocados." } else { "Juntando pedaços de arquivos espalhados. Pode demorar bastante." });
     glib::spawn_future_local(async move {
         let r = gio::spawn_blocking(move || c.output()).await;
@@ -553,7 +571,7 @@ fn testar(d: Disco, j: gtk::Window) {
     let (w, c) = dialogos::base("Testar o disco", Some(&j), 600, 380);
     let k = caixa(gtk::Orientation::Vertical, 0, "cartao");
     c.append(&k);
-    let l = rotulo("O teste lê o disco inteiro e procura blocos que não respondem. Nada é gravado nem apagado. Num disco grande leva horas; dá para parar quando quiser.", "suave");
+    let l = rotulo("O teste lê o disco inteiro e procura blocos que não respondem. Nada é gravado nem apagado. Num disco grande leva horas: pode fechar esta janela, o teste continua e o andamento fica na lateral.", "suave");
     l.set_wrap(true);
     l.set_max_width_chars(66);
     c.append(&l);
@@ -565,8 +583,11 @@ fn testar(d: Disco, j: gtk::Window) {
     let p = caixa(gtk::Orientation::Horizontal, 8, "");
     p.set_halign(gtk::Align::End);
     let parar = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let w1 = w.clone();
-    let fechar = bt("Fechar", "", move |_| w1.close());
+    let w1 = w.downgrade();
+    let fechar = bt("Fechar", "", move |_| if let Some(w) = w1.upgrade() { w.close() });
+    let p1 = parar.clone();
+    let para = bt("Parar", "", move |b| { p1.store(true, std::sync::atomic::Ordering::Relaxed); b.set_sensitive(false) });
+    para.set_visible(false);
     let (d1, k1) = (d.clone(), k.downgrade());
     glib::spawn_future_local(async move {
         let (bom, v) = saude(&d1).await;
@@ -575,34 +596,51 @@ fn testar(d: Disco, j: gtk::Window) {
         super::visao::par(&k, "Saúde", match bom { Some(true) => "Boa, segundo o próprio disco", Some(false) => "Ruim: copie seus arquivos para outro disco o quanto antes", None => "Este disco não informa a saúde dele" });
         v.iter().for_each(|(a, b)| super::visao::par(&k, a, b));
     });
-    let (pa, l1, b1) = (parar.clone(), l.clone(), b.clone());
+    let (l1, b1, para1, w1) = (l.clone(), b.clone(), para.clone(), w.downgrade());
     let comeca = bt("Começar o teste", "pri", move |bot| {
-        bot.set_sensitive(false);
-        let (d, pa, l, b) = (d.clone(), pa.clone(), l1.clone(), b1.clone());
+        let Some(w) = w1.upgrade().filter(|_| livre_agora(&d)) else { return };
+        bot.set_visible(false);
+        para1.set_visible(true);
+        let obra = fundo::nova(&format!("Testando {}", nome_de(&d)), Some(d.obj.clone()), &w, Some(parar.clone()));
+        let (d, pa, l, b, para) = (d.clone(), parar.clone(), l1.clone(), b1.clone(), para1.clone());
+        l.set_label("Esperando a permissão do sistema para ler o disco…");
         glib::spawn_future_local(async move {
+            let (l2, o2) = (l.clone(), obra.clone());
+            let acabou = move |t: &str| { l.set_label(t); para.set_visible(false); obra.concluir(t) };
             let fd = async {
                 let c = barramento().await?;
                 let (r, f) = c.call_with_unix_fd_list_future(Some(S), &d.obj, "org.freedesktop.UDisks2.Block", "OpenDevice", Some(&("r", opcoes()).to_variant()), None, gio::DBusCallFlags::ALLOW_INTERACTIVE_AUTHORIZATION, 120_000, gio::UnixFDList::NONE).await?;
                 let k = r.child_value(0).get::<glib::variant::Handle>().map_or(0, |h| h.0);
                 f.ok_or_else(|| glib::Error::new(gio::IOErrorEnum::Failed, "O sistema não abriu o disco."))?.get(k)
             }.await;
-            let fd: OwnedFd = match fd { Ok(f) => f, Err(e) => return l.set_label(&explicar(&e)) };
+            let fd: OwnedFd = match fd { Ok(f) => f, Err(e) => return acabou(&explicar(&e)) };
             let (tx, rx) = std::sync::mpsc::channel::<(u64, u64, f64, bool)>();
             let total = d.tamanho.max(1);
             std::thread::spawn(move || ler_tudo(&std::fs::File::from(fd), total, &pa, |a, r, v, f| tx.send((a, r, v, f)).is_ok()));
             glib::timeout_add_local(std::time::Duration::from_millis(300), move || {
-                let Some((lido, ruins, vel, fim)) = rx.try_iter().last() else { return glib::ControlFlow::Continue };
-                b.set_fraction((lido as f64 / total as f64).min(1.0));
+                let (lido, ruins, vel, fim) = match rx.try_recv() {
+                    Ok(x) => rx.try_iter().last().unwrap_or(x),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                    Err(_) => { acabou("O teste parou antes de terminar."); return glib::ControlFlow::Break }
+                };
+                let f = (lido as f64 / total as f64).min(1.0);
+                b.set_fraction(f);
                 let r = if ruins == 0 { "nenhum bloco ruim".to_string() } else { plural(ruins as usize, "trecho ruim", "trechos ruins") };
-                l.set_label(&if !fim { format!("{} de {} · {}/s · {r}", tamanho(lido), tamanho(total), tamanho(vel as u64)) } else if ruins > 0 { format!("O disco tem {r}. Copie o que é importante para outro disco: ele pode parar de funcionar.") } else if lido >= total { "Teste completo: todos os blocos responderam.".into() } else { format!("Parado em {}: {r} até aqui.", tamanho(lido)) });
-                if fim { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+                if !fim {
+                    let t = format!("{} de {} · {}/s · {r}", tamanho(lido), tamanho(total), tamanho(vel as u64));
+                    l2.set_label(&t);
+                    o2.andou(f, &t);
+                    return glib::ControlFlow::Continue;
+                }
+                acabou(&if ruins > 0 { format!("O disco tem {r}. Copie o que é importante para outro disco: ele pode parar de funcionar.") } else if lido >= total { "Teste completo: todos os blocos responderam.".into() } else { format!("Parado em {}: {r} até aqui.", tamanho(lido)) });
+                glib::ControlFlow::Break
             });
         });
     });
     p.append(&fechar);
+    p.append(&para);
     p.append(&comeca);
     c.append(&p);
-    w.connect_close_request(move |_| { parar.store(true, std::sync::atomic::Ordering::Relaxed); glib::Propagation::Proceed });
     w.present();
 }
 
@@ -621,6 +659,8 @@ fn ler_tudo(f: &std::fs::File, total: u64, parar: &std::sync::atomic::AtomicBool
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => {
                 for k in (0..n as u64).step_by(64 << 10) {
+                    // Num disco com defeito cada pedaço pode levar segundos: o Parar vale no meio.
+                    if parar.load(std::sync::atomic::Ordering::Relaxed) { break }
                     if f.read_at(&mut b[..(64 << 10).min(n - k as usize)], onde + k).is_err() { ruins += 1 }
                 }
                 onde += n as u64;
@@ -742,7 +782,7 @@ pub fn menu(j: &Rc<Janela>, local: Option<PathBuf>, dev: Option<String>, m: Opti
 
 /// Solta um disco pelo serviço de discos. De um pendrive com várias partições, solta todas: só assim ele pode ser tirado.
 pub fn soltar_direto(d: &Disco) {
-    if gravando() { return }
+    if gravando() || !livre_agora(d) { return }
     let d = d.clone();
     glib::spawn_future_local(async move {
         let v: Vec<Disco> = todos().await.into_iter().filter(|x| !x.onde.is_empty() && (x.obj == d.obj || d.tira && !d.unidade.is_empty() && x.unidade == d.unidade)).collect();
@@ -792,6 +832,19 @@ mod testes {
     fn unidade(o: &mut Objetos, n: &str, usb: bool) {
         let d = Props::from([("Removable".to_string(), usb.to_variant())]);
         o.insert(ObjectPath::try_from(n).unwrap(), HashMap::from([("org.freedesktop.UDisks2.Drive".to_string(), d)]));
+    }
+
+    #[test]
+    fn teste_do_disco_para_quando_mandam() {
+        use std::sync::atomic::AtomicBool;
+        let f = std::fs::File::from(rustix::fs::memfd_create("disco", rustix::fs::MemfdFlags::CLOEXEC).unwrap());
+        let total = (4 << 20) + 19;
+        f.set_len(total).unwrap();
+        for para in [false, true] {
+            let fim = Cell::new(None);
+            ler_tudo(&f, total, &AtomicBool::new(para), |l, r, _, f| { if f { fim.set(Some((l, r))) } true });
+            assert_eq!(fim.get(), Some((if para { 0 } else { total }, 0)));
+        }
     }
 
     #[test]

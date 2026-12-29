@@ -30,7 +30,7 @@ window.gf button, popover.gf button { background: none; border: 1px solid transp
 window.gf button:hover { background: var(--c2); color: var(--tx); }
 window.gf button:disabled { opacity: .35; }
 window.gf button:focus-visible, window.gf row:focus-visible, window.gf entry:focus-within { outline: 2px solid var(--ac); }
-window.gf button.jan { border-color: var(--l1); min-width: 14px; min-height: 14px; padding: 4px; }
+window.gf button.jan { border-radius: 999px; border-color: var(--l1); min-width: 14px; min-height: 14px; padding: 4px; }
 window.gf button.bt { font-family: "JetBrains Mono", monospace; font-size: 11.5px; font-weight: 600; letter-spacing: .05em; border-color: var(--l2); color: var(--tx); min-height: 22px; padding: 5px 14px; }
 window.gf button.bt.pri { background: var(--ac); color: var(--sa); border-color: var(--ac); }
 window.gf button.bt.pri:hover { background: color-mix(in srgb, var(--ac) 88%, white); color: var(--sa); }

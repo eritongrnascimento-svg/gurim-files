@@ -1,7 +1,7 @@
 //! Verificação de vírus, disfarces e arquivos com defeito. Só lê: nada é apagado sem a pessoa mandar.
 use super::comum::*;
 use super::isolado::{abrir_leitura, isolar, Ver};
-use super::{dialogos, menu};
+use super::{dialogos, fundo, menu};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::io::{BufRead, Read};
@@ -211,18 +211,32 @@ pub fn abrir(a: &[Arq], pai: &gtk::Window) {
     }
     let parar = Arc::new(AtomicBool::new(false));
     let w1 = w.downgrade();
-    let fechar = bt("Parar", "pri", move |_| if let Some(w) = w1.upgrade() { w.close() });
+    let fechar = bt("Fechar", "", move |_| if let Some(w) = w1.upgrade() { w.close() });
+    fechar.set_tooltip_text(Some("A verificação continua, e o andamento fica na lateral"));
+    let p1 = parar.clone();
+    let para = bt("Parar", "pri", move |b| { p1.store(true, Relaxed); b.set_sensitive(false) });
     p.append(&fechar);
+    p.append(&para);
     c.append(&p);
+    let titulo = match raizes.as_slice() { [r] => format!("Verificando {}", limpo(&r.file_name().unwrap_or(r.as_os_str()).to_string_lossy())), r => format!("Verificando {} itens", r.len()) };
+    let obra = fundo::nova(&titulo, None, &w, Some(parar.clone()));
     let (tx, rx) = std::sync::mpsc::channel();
     let pa = parar.clone();
     std::thread::spawn(move || trabalhar(raizes, pa, tx));
-    w.connect_close_request(move |_| { parar.store(true, Relaxed); glib::Propagation::Proceed });
-    let (w1, achados) = (w.downgrade(), Rc::new(std::cell::Cell::new((0usize, 0usize, 0usize))));
+    let achados = Rc::new(std::cell::Cell::new((0usize, 0usize, 0usize)));
     glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
-        if w1.upgrade().is_none() { return glib::ControlFlow::Break }
         let mut espera = false;
-        for x in rx.try_iter().take(400) {
+        for _ in 0..400 {
+            let x = match rx.try_recv() {
+                Ok(x) => x,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(_) => {
+                    resumo.set_label("A verificação parou antes de terminar.");
+                    para.set_visible(false);
+                    obra.concluir("Parou antes de terminar");
+                    return glib::ControlFlow::Break;
+                }
+            };
             match x {
                 Aviso::Etapa(t) => resumo.set_label(&t),
                 Aviso::Andou(f) => { espera = f < 0.0; if !espera { barra.set_fraction(f) } }
@@ -236,18 +250,24 @@ pub fn abrir(a: &[Arq], pai: &gtk::Window) {
                 Aviso::Fim { vistos, antivirus, pulados } => {
                     let (v, s, d) = achados.get();
                     barra.set_fraction(1.0);
-                    fechar.set_label("FECHAR");
+                    para.set_visible(false);
+                    fechar.set_tooltip_text(None);
                     let mut t = if v + s + d == 0 { format!("{}: nada de errado.", plural(vistos, "arquivo verificado", "arquivos verificados")) } else {
                         format!("{}: {}, {}, {}.", plural(vistos, "arquivo", "arquivos"), plural(v, "com vírus", "com vírus"), plural(s, "suspeito", "suspeitos"), plural(d, "com defeito", "com defeito"))
                     };
                     if pulados > 0 { t += &format!(" {} sem permissão de leitura.", plural(pulados, "item", "itens")) }
+                    if parar.load(Relaxed) { t = format!("Parada antes do fim. {t}") }
                     resumo.set_label(&t);
-                    match antivirus { Some(Err(e)) => nota.set_label(&e), Some(Ok(())) => nota.set_label("Verificação completa, com antivírus."), None => {} }
+                    obra.concluir(&t);
+                    match antivirus { Some(Err(e)) => nota.set_label(&e), Some(Ok(())) if !parar.load(Relaxed) => nota.set_label("Verificação completa, com antivírus."), _ => {} }
                     return glib::ControlFlow::Break;
                 }
             }
         }
-        if espera || barra.fraction() >= 1.0 { barra.pulse() }
+        let sem_conta = espera || barra.fraction() >= 1.0;
+        if sem_conta { barra.pulse() }
+        let (v, s, d) = achados.get();
+        obra.andou(if sem_conta { -1.0 } else { barra.fraction() }, &if v + s + d == 0 { resumo.label().to_string() } else { format!("{} até aqui", plural(v + s + d, "problema", "problemas")) });
         glib::ControlFlow::Continue
     });
     w.present();

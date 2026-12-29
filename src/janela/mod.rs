@@ -11,6 +11,7 @@ mod discos;
 mod enviar;
 mod escolher;
 mod estilo;
+mod fundo;
 mod ia;
 mod isolado;
 mod lateral;
@@ -81,6 +82,7 @@ pub struct Janela {
     pe: gtk::Label,
     livre: gtk::Label,
     copia: lateral::Copia,
+    obras: fundo::Faixa,
     recado: Cell<u64>,
     zoom: gtk::Scale,
     esvaziar: gtk::Button,
@@ -302,7 +304,7 @@ impl Janela {
             modos: caixa(gtk::Orientation::Horizontal, 0, "seg"), formas: caixa(gtk::Orientation::Horizontal, 0, "seg"),
             busca: caixa(gtk::Orientation::Horizontal, 10, "barra"), procurar: gtk::Entry::builder().placeholder_text("Procurar nesta pasta").hexpand(true).build(),
             fundo: gtk::CheckButton::with_label("Procurar também nas subpastas"), lateral: lateral::Lateral::nova(), info: visao::Info::novo(),
-            pe: rotulo("", ""), livre: rotulo("", ""), copia: lateral::Copia::nova(), recado: Cell::new(0),
+            pe: rotulo("", ""), livre: rotulo("", ""), copia: lateral::Copia::nova(), obras: fundo::Faixa::nova(), recado: Cell::new(0),
             esvaziar: bt("Esvaziar a lixeira", "", |b| if let Some(w) = b.root().and_downcast::<gtk::Window>() { dialogos::esvaziar(&w) }),
             zoom: gtk::Scale::with_range(gtk::Orientation::Horizontal, 48.0, 176.0, 8.0),
             divisa: [gtk::Paned::new(gtk::Orientation::Horizontal), gtk::Paned::new(gtk::Orientation::Horizontal)], base_info: Cell::new(0),
@@ -321,7 +323,7 @@ impl Janela {
     fn montar(self: &Rc<Self>) {
         let fraca = Rc::downgrade(self);
         let com = move |f: fn(&Rc<Janela>)| { let j = fraca.clone(); move |_: &gtk::Button| if let Some(j) = j.upgrade() { f(&j) } };
-        let barra = caixa(gtk::Orientation::Horizontal, 10, "barra");
+        let barra = caixa(gtk::Orientation::Horizontal, 6, "barra");
         for (b, f) in self.nav.iter().zip([(|j| j.painel().voltar()) as fn(&Rc<Janela>), |j| j.painel().avancar(), |j| j.painel().subir()]) {
             b.connect_clicked(com(f));
         }
@@ -370,7 +372,10 @@ impl Janela {
             let b = gtk::Button::new();
             let l = caixa(gtk::Orientation::Horizontal, 7, "");
             l.append(&simbolo(ic));
-            l.append(&rotulo(t, ""));
+            let nome = rotulo(t, "");
+            nome.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            nome.set_width_chars(3);
+            l.append(&nome);
             b.set_child(Some(&l));
             b.set_tooltip_text(Some(if k == 0 { "Modo Tradicional" } else { "Modo Colunas (Ctrl+4)" }));
             b.connect_clicked(com(if k == 0 { |j| j.modo(Modo::Tradicional, None) } else { |j| j.modo(Modo::Colunas, None) }));
@@ -460,6 +465,8 @@ impl Janela {
         let lado = caixa(gtk::Orientation::Vertical, 0, "");
         self.lateral.raiz.set_vexpand(true);
         lado.append(&self.lateral.raiz);
+        lado.append(&self.obras.raiz);
+        self.obras.mostrar();
         lado.append(&self.copia.raiz);
         self.copia.mostrar(operacoes::agora().as_ref());
         fora.set_start_child(Some(&lado));
@@ -557,7 +564,10 @@ impl Janela {
                 operacoes::mostrar();
             }
             let j = j.clone();
-            glib::idle_add_local_once(move || JANELAS.with_borrow_mut(|v| v.retain(|x| !j.upgrade().is_some_and(|j| Rc::ptr_eq(&j, x)))));
+            glib::idle_add_local_once(move || {
+                JANELAS.with_borrow_mut(|v| v.retain(|x| !j.upgrade().is_some_and(|j| Rc::ptr_eq(&j, x))));
+                fundo::sem_ninguem_vendo();
+            });
             glib::Propagation::Proceed
         });
     }
