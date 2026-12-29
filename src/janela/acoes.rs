@@ -241,7 +241,14 @@ pub fn abrir_com(app: &gio::AppInfo, a: &[Arq]) {
 
 /// Abre o terminal numa pasta, com ou sem um programa dentro. Os argumentos vão um a um, sem passar por shell.
 pub fn no_terminal(p: &std::path::Path, prog: &[std::ffi::OsString]) {
-    let r = if let Some(k) = do_sistema("konsole") {
+    let terminal = "/usr/lib/gurim-desktop/comandos/terminal";
+    let gurim = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()
+        .split(':').any(|nome| nome == "Gurim");
+    let r = if gurim && std::path::Path::new(terminal).is_file() {
+        let mut c = std::process::Command::new(terminal);
+        if !prog.is_empty() { c.arg("-e").args(prog); }
+        lancar(c.current_dir(p))
+    } else if let Some(k) = do_sistema("konsole") {
         let mut c = std::process::Command::new(k);
         c.arg("--workdir").arg(p);
         if !prog.is_empty() { c.arg("-e").args(prog); }
@@ -254,7 +261,7 @@ pub fn no_terminal(p: &std::path::Path, prog: &[std::ffi::OsString]) {
         }
         lancar(c.current_dir(p))
     } else {
-        return dialogos::aviso("Terminal não encontrado", "Instale o Konsole para usar esta opção.");
+        return dialogos::aviso("Terminal não encontrado", "Instale um emulador de terminal para usar esta opção.");
     };
     if let Err(e) = r {
         dialogos::aviso("O terminal não abriu", &e.to_string());

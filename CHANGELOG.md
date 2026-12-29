@@ -1,5 +1,15 @@
 # Histórico
 
+## 0.1.0 beta 11 — 29/12/2026
+
+- A barra de ferramentas se ajusta a telas estreitas para manter os controles de janela acessíveis.
+- Os botões da janela têm cantos arredondados e o Files usa o terminal escolhido no Gurim Desktop.
+
+## 0.1.0 beta 9 — 29/12/2026
+
+- Verificar, corrigir, formatar, otimizar e testar um disco, e verificar vírus e defeitos, não prendem mais as outras janelas. Fechar a janela não interrompe o trabalho: o andamento fica no pé da lateral, com botão para reabrir e, quando dá, para parar. No fim chega um aviso.
+- Enquanto um disco está sendo verificado, o programa não deixa começar outro trabalho nele.
+
 ## 0.1.0 beta 8 — 28/12/2026
 
 - O programa não fecha mais sozinho. O GTK soltava duas vezes a memória do ícone de uma janela já fechada, e a queda vinha no clique seguinte, quase sempre no do botão direito.

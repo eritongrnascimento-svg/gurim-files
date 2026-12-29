@@ -1,6 +1,30 @@
+gurim-files (0.1.0~beta11) unstable; urgency=medium
+
+  * Ajusta os rótulos de modo na barra para preservar o acesso aos controles
+    em telas estreitas.
+
+ -- Gurim OS <contato@gurimos.cloud>  Tue, 29 Dec 2026 17:17:41 +0000
+
+gurim-files (0.1.0~beta10) unstable; urgency=medium
+
+  * Respeita o terminal padrão do Gurim Desktop e arredonda os controles de
+    janela.
+
+ -- Gurim OS <contato@gurimos.cloud>  Tue, 29 Dec 2026 17:14:03 +0000
+
+gurim-files (0.1.0~beta9) unstable; urgency=medium
+
+  * Verificar, corrigir, formatar, otimizar e testar um disco, e verificar
+    vírus e defeitos, não prendem mais as outras janelas.
+  * Fechar a janela não interrompe o trabalho: o andamento fica na lateral.
+  * Um disco em verificação não aceita outro trabalho ao mesmo tempo.
+
+ -- Gurim OS <contato@gurimos.cloud>  Mon, 28 Dec 2026 20:45:00 -0300
+
 gurim-files (0.1.0~beta8) unstable; urgency=medium
 
-  * O programa não fecha mais sozinho depois de fechar uma janela dele: contorna
+  * O programa não fecha mais sozinho depois de fechar uma janela dele:
+    contorna
     um defeito do GTK 4.22 com o ícone das janelas.
   * Abrir pasta como administrador, com a senha do sistema.
   * “Mostrar na pasta” dos outros programas abre o Gurim Files quando ele é o
