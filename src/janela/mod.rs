@@ -406,8 +406,7 @@ impl Janela {
             if self.escolha.is_some() && ic != "window-close" {
                 continue;
             }
-            let b = botao(ic, t, com(f));
-            b.add_css_class("jan");
+            let b = controle_janela(ic, t, com(f));
             q.append(&b);
         }
         let v = caixa(gtk::Orientation::Vertical, 0, "");
@@ -415,7 +414,7 @@ impl Janela {
             // O KWin desenha o título e os botões; a barra do programa fica dentro da janela.
             v.append(&barra);
         } else {
-            barra.append(&q);
+            controles_na_barra(&barra, &q);
             self.win.set_titlebar(Some(&gtk::WindowHandle::builder().child(&barra).build()));
         }
         match &self.escolha {
@@ -699,8 +698,7 @@ impl Janela {
             return;
         }
         let m = menu::Menu::novo();
-        let j = self.clone();
-        m.item("window-new", "Nova janela", "Ctrl+N", move || if let Some(a) = app() { Janela::nova(&a, &j.painel().local()); });
+        m.item("window-new", "Nova janela", "Ctrl+N", move || if let Some(a) = app() { a.activate(); });
         let j = self.clone();
         m.item("tab-new", "Nova aba", "Ctrl+T", move || j.nova_aba(&j.painel().local()));
         m.risco();
@@ -934,7 +932,7 @@ impl Janela {
         match (t.to_lower(), c, s, a) {
             (K::t, true, false, false) => self.nova_aba(&p.local()),
             (K::w, true, false, false) => self.fechar_aba(self.atual.get()),
-            (K::n, true, false, false) => if let Some(x) = app() { Janela::nova(&x, &p.local()); },
+            (K::n, true, false, false) => if let Some(x) = app() { x.activate(); },
             (K::Menu, false, _, false) | (K::F10, false, true, false) => p.menu_do_teclado(),
             (K::n, true, true, false) | (K::F10, false, false, false) if na_pagina => {}
             (K::v, true, false, false) if na_pagina => return false,

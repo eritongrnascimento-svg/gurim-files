@@ -16,7 +16,124 @@ pub struct Menu {
     rolo: gtk::ScrolledWindow,
 }
 
+/// Área útil na escala lógica do monitor. O painel flutuante da Ilha pode
+/// ocupar a borda sem reservar uma zona exclusiva no compositor.
+fn area_gurim(raiz: &gtk::Window) -> Option<(gdk::Rectangle, i32, i32)> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    if !std::env::var("XDG_CURRENT_DESKTOP").ok()?.split(':').any(|n| n == "Gurim") {
+        return None;
+    }
+    let socket = std::env::var_os("UMBRIEL_SOCKET")?;
+    let consulta = |cmd: &str| -> Option<serde_json::Value> {
+        let mut s = UnixStream::connect(&socket).ok()?;
+        let prazo = Some(Duration::from_millis(25));
+        s.set_read_timeout(prazo).ok()?;
+        s.set_write_timeout(prazo).ok()?;
+        writeln!(s, r#"{{"cmd":"{cmd}"}}"#).ok()?;
+        let mut resposta = String::new();
+        BufReader::new(std::io::Read::take(s, 1024 * 1024)).read_line(&mut resposta).ok()?;
+        serde_json::from_str::<serde_json::Value>(&resposta).ok()?.get("ok").cloned()
+    };
+    let inteiro = |v: &serde_json::Value| i32::try_from(v.as_i64()?).ok();
+    let janelas = consulta("windows")?;
+    let janela = janelas.as_array()?.iter()
+        .filter(|j| j["pid"].as_u64() == Some(std::process::id() as u64))
+        .max_by_key(|j| (j["focused"].as_bool().unwrap_or(false), j["active"].as_bool().unwrap_or(false)))?;
+    let telas = consulta("outputs")?;
+    let tela = telas.as_array()?.iter().find(|t| t["name"] == janela["output"])?;
+    let util = &tela["usable_area"];
+    let x = inteiro(&util["x"])?;
+    let mut topo = inteiro(&util["y"])?;
+    let largura = inteiro(&util["width"])?;
+    let mut base = topo.checked_add(inteiro(&util["height"])?)?;
+    let centro = inteiro(&tela["position"]["y"])?.checked_add(inteiro(&tela["logical_size"]["height"])? / 2)?;
+    if let Some(camadas) = consulta("layers") {
+        for c in camadas.as_array()? {
+            if c["output"] != tela["name"] || c["namespace"] != "dock" || c["mapped"] != true {
+                continue;
+            }
+            let y = inteiro(&c["y"])?;
+            let fim = y.checked_add(inteiro(&c["h"])?)?;
+            if fim <= centro {
+                topo = topo.max(fim);
+            } else if y >= centro {
+                base = base.min(y);
+            }
+        }
+    }
+    if base <= topo || largura <= 0 {
+        return None;
+    }
+    let superficie = raiz.surface()?;
+    let dx = (superficie.width() - inteiro(&janela["w"])?) / 2;
+    let dy = (superficie.height() - inteiro(&janela["h"])?) / 2;
+    Some((gdk::Rectangle::new(x, topo, largura, base - topo),
+          inteiro(&janela["x"])? - dx, inteiro(&janela["y"])? - dy))
+}
+
+// O popover ainda está oculto antes de popup(). Medir o filho visível
+// e reservar a borda e o espaçamento do estilo do menu.
+const MOLDURA: i32 = 14;
+
+fn posicionar(pop: &gtk::Popover, rolo: &gtk::ScrolledWindow, pai: &gtk::Widget, pt: (f64, f64)) {
+    let Some(raiz) = pai.root().and_downcast::<gtk::Window>() else { return };
+    let Some(ponto) = pai.compute_point(&raiz, &gtk::graphene::Point::new(pt.0 as f32, pt.1 as f32)) else { return };
+    let (x, y) = (ponto.x() as i32, ponto.y() as i32);
+    let (area, ox, oy) = area_gurim(&raiz).unwrap_or_else(|| {
+        // Fora do Gurim, a posição global não é exposta pelo Wayland.
+        // A janela fornece a referência local e o compositor ajusta o popup.
+        (gdk::Rectangle::new(0, 0, raiz.width(), raiz.height()), 0, 0)
+    });
+    let topo = area.y();
+    let base = topo + area.height();
+    let ancora = (y + oy).clamp(topo, base - 1);
+    let acima = ancora - topo;
+    let abaixo = base - ancora - 1;
+    let altura = rolo.measure(gtk::Orientation::Vertical, -1).1 + MOLDURA;
+    let sobe = abaixo < altura && acima > abaixo;
+    let livre = if sobe { acima } else { abaixo };
+    if livre < altura {
+        // A moldura e a sombra ficam fora da área rolável.
+
+        rolo.set_max_content_height((livre - MOLDURA).max(48));
+    }
+    let largura = rolo.measure(gtk::Orientation::Horizontal, -1).1 + MOLDURA;
+    let esquerda = (x + ox).clamp(area.x(), area.x() + (area.width() - largura).max(0));
+    pop.set_halign(gtk::Align::Start);
+    pop.set_valign(gtk::Align::Fill);
+    pop.set_position(if sobe { gtk::PositionType::Top } else { gtk::PositionType::Bottom });
+    pop.set_offset(esquerda - x - ox, ancora - y - oy);
+}
+
 /// Faz o menu caber inteiro no monitor em que ele abre: aperta as linhas se faltar altura e, só se nem assim couber, rola.
+fn posicionar_submenu(pop: &gtk::Popover, rolo: &gtk::ScrolledWindow) {
+    let Some(botao) = pop.parent() else { return };
+    let Some(raiz) = botao.root().and_downcast::<gtk::Window>() else { return };
+    let Some((area, ox, oy)) = area_gurim(&raiz) else { return };
+    let Some(ponto) = botao.compute_point(&raiz, &gtk::graphene::Point::new(0., 0.)) else { return };
+    let x = ox + ponto.x() as i32;
+    let y = oy + ponto.y() as i32;
+    let largura = rolo.measure(gtk::Orientation::Horizontal, -1).1 + MOLDURA;
+    let direita = area.x() + area.width() - x - botao.width();
+    let esquerda = x - area.x();
+    pop.set_position(if direita < largura && esquerda > direita {
+        gtk::PositionType::Left
+    } else {
+        gtk::PositionType::Right
+    });
+    let altura = rolo.measure(gtk::Orientation::Vertical, -1).1 + MOLDURA;
+    if altura > area.height() {
+
+        rolo.set_max_content_height((area.height() - MOLDURA).max(48));
+    }
+    let altura = rolo.measure(gtk::Orientation::Vertical, -1).1 + MOLDURA;
+    let topo = y.clamp(area.y(), area.y() + (area.height() - altura).max(0));
+    pop.set_offset(0, topo - y);
+}
+
 fn caber(pop: &gtk::Popover, caixa: &gtk::Box, rolo: &gtk::ScrolledWindow, onde: &gtk::Widget) {
     let Some(d) = gdk::Display::default() else { return };
     let m = onde.root().and_then(|r| r.surface()).and_then(|s| d.monitor_at_surface(&s)).or_else(|| d.monitors().item(0).and_downcast());
@@ -211,6 +328,7 @@ impl Menu {
             fechar_subs(&c, Some(&p));
             if let (Some(cx), Some(rolo), false) = (cx.upgrade(), rolo.upgrade(), p.is_visible()) {
                 caber(&p, &cx, &rolo, c.upcast_ref());
+                posicionar_submenu(&p, &rolo);
             }
             p.popup();
         #[cfg(feature = "falhas")]
@@ -260,6 +378,7 @@ impl Menu {
             });
         });
         caber(&self.pop, &self.caixa, &self.rolo, onde);
+        posicionar(&self.pop, &self.rolo, &pai, pt);
         self.pop.popup();
         #[cfg(feature = "falhas")]
         super::vigia::mapa(&self.pop);

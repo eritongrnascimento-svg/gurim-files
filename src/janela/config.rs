@@ -117,7 +117,7 @@ impl Default for Config {
             inverso: false, ordem_por_pasta: true, ordens: BTreeMap::new(), ocultos_fim: false, maximizada: false, menu_sem: vec![], pastas_primeiro: true, ocultos: false, painel: true, tamanho: 80, miniaturas: true, um_clique: false,
             tema: Tema::Sistema, acabamento: acabamento_do_gurim(), confirmar_lixeira: false, avisar_programa: true, menu_gurim: true,
             menu_terminal: true, menu_abrir_com: true, fixados: vec![], largura: 1280, altura: 760,
-            larg_lateral: 216, larg_info: 332, inicio: Inicio::Casa, inicio_pasta: String::new(), ultimas: vec![], linhas_nome: 2, balao: true, soltar: Soltar::Perguntar,
+            larg_lateral: 216, larg_info: 332, inicio: Inicio::Computador, inicio_pasta: String::new(), ultimas: vec![], linhas_nome: 2, balao: true, soltar: Soltar::Perguntar,
             abrir_ao_passar: true, caminho_completo: false, confirmar_fechar: true, duplo_sobe: false, col_permissoes: false, col_dono: false, col_criado: false,
             prev_imagens: true, prev_videos: true, prev_documentos: true, prev_programas: true, prev_pastas: true, prev_limite: 0, prev_externos: false,
             menu_ia: true, menu_enviar: true, menu_marcar: true, menu_verificar: true, menu_fora: vec![], cores: BTreeMap::new(), servidores: vec![], ia_ciente: vec![], volume: 0.8,

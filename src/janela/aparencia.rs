@@ -34,8 +34,12 @@ pub fn gravar(chave: &str, valor: &str) {
     }
 }
 
+pub fn no_gurim() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|v| v.split(':').any(|x| x == "Gurim"))
+}
+
 pub fn barra_do_sistema() -> bool {
-    ler("decoracao") == "sistema"
+    !no_gurim() && ler("decoracao") == "sistema"
 }
 
 fn esquema(t: &str) -> Esquema {

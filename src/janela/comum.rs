@@ -166,6 +166,52 @@ pub fn botao(nome: &str, dica: &str, f: impl Fn(&gtk::Button) + 'static) -> gtk:
     b
 }
 
+/// Usa os mesmos símbolos da barra GTK do Gurim. A área clicável continua
+/// maior do que o círculo desenhado e o nome acessível fica no botão.
+pub fn controle_janela(nome: &str, dica: &str, f: impl Fn(&gtk::Button) + 'static) -> gtk::Button {
+    let b = botao(nome, dica, f);
+    b.add_css_class("jan");
+    if std::path::Path::new("/usr/share/gurim/gtk/botoes/close.svg").is_file() {
+        b.add_css_class("gurim-controle");
+        b.add_css_class(nome);
+    }
+    b
+}
+
+pub fn controles_na_barra(barra: &gtk::Box, controles: &gtk::Box) {
+    barra.append(controles);
+    if !super::aparencia::no_gurim() {
+        return;
+    }
+    let pasta = glib::user_config_dir().join("gurim-desktop");
+    let painel = pasta.join("painel.json");
+    let b = barra.downgrade();
+    let c = controles.downgrade();
+    let atualizar = move || {
+        let (Some(b), Some(c)) = (b.upgrade(), c.upgrade()) else { return };
+        let esquerda = std::fs::read(&painel).ok()
+            .and_then(|dados| serde_json::from_slice::<serde_json::Value>(&dados).ok())
+            .is_some_and(|v| v["compositor"]["appearance.title_bar.button_position"] == "left");
+        let direcao = if esquerda { gtk::TextDirection::Rtl } else { gtk::TextDirection::Ltr };
+        c.set_direction(direcao);
+        if esquerda {
+            b.reorder_child_after(&c, gtk::Widget::NONE);
+        } else if let Some(ultimo) = b.last_child().filter(|w| w != c.upcast_ref::<gtk::Widget>()) {
+            b.reorder_child_after(&c, Some(&ultimo));
+        }
+    };
+    atualizar();
+    if let Ok(m) = gio::File::for_path(pasta).monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
+        m.connect_changed(move |_, arq, outro, _| {
+            let painel = |f: &gio::File| f.basename().is_some_and(|n| n == std::path::Path::new("painel.json"));
+            if painel(arq) || outro.is_some_and(painel) {
+                atualizar();
+            }
+        });
+        controles.connect_destroy(move |_| { m.cancel(); });
+    }
+}
+
 pub fn rotulo(t: &str, classe: &str) -> gtk::Label {
     let l = gtk::Label::builder().label(t).xalign(0.0).build();
     for c in classe.split_whitespace() {
