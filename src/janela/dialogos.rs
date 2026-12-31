@@ -22,15 +22,17 @@ pub fn base(titulo: &str, pai: Option<&gtk::Window>, l: i32, a: i32) -> (gtk::Wi
     }
     w.add_css_class("gf");
     w.add_css_class("dlg");
+    super::desfoque::acompanhar(&w);
     let b = caixa(gtk::Orientation::Horizontal, 8, "titulo");
     let t = rotulo(titulo, "");
     t.set_hexpand(true);
     t.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
     b.append(&t);
     let w1 = w.downgrade();
-    let x = botao("window-close", "Fechar", move |_| if let Some(w) = w1.upgrade() { w.close() });
-    x.add_css_class("jan");
-    b.append(&x);
+    let x = controle_janela("window-close", "Fechar", move |_| if let Some(w) = w1.upgrade() { w.close() });
+    let controles = caixa(gtk::Orientation::Horizontal, 0, "");
+    controles.append(&x);
+    controles_na_barra(&b, &controles);
     // Sem barra própria, o GTK pede a decoração ao KWin, que já mostra o título.
     if !super::aparencia::barra_do_sistema() {
         w.set_titlebar(Some(&gtk::WindowHandle::builder().child(&b).build()));

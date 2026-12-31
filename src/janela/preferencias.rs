@@ -114,13 +114,13 @@ pub fn abrir(pai: &gtk::Window, pagina: &str) {
     escolhida.connect_clicked(move |_| {
         let e = e1.clone();
         gtk::FileDialog::builder().title("Pasta para abrir").modal(true).build().select_folder(Some(&w1), gio::Cancellable::NONE, move |r| if let Ok(f) = r {
-            e.set_label(&nome_do_local(&f).to_uppercase());
+            e.set_label(&nome_do_local(&f));
             mudar(|c| c.inicio_pasta = f.uri().into());
         });
     });
     let e1 = escolhida.clone();
-    linha(&ini, "Abrir em", "Vale para novas janelas.", &segmento(&[("Início", Inicio::Casa), ("Meu computador", Inicio::Computador), ("Onde parei", Inicio::Ultima), ("Uma pasta", Inicio::Pasta)], c.inicio, move |v| { mudar(|c| c.inicio = v); e1.set_sensitive(v == Inicio::Pasta) }));
-    linha(&ini, "Pasta escolhida", "Usada com “Uma pasta”.", &escolhida);
+    linha(&ini, "Abrir em", "Vale para novas janelas, inclusive Ctrl+N.", &segmento(&[("Pessoal", Inicio::Casa), ("Meu Computador", Inicio::Computador), ("Onde parei", Inicio::Ultima), ("Pasta personalizada", Inicio::Pasta)], c.inicio, move |v| { mudar(|c| c.inicio = v); e1.set_sensitive(v == Inicio::Pasta) }));
+    linha(&ini, "Pasta escolhida", "Usada com “Pasta personalizada”.", &escolhida);
     chave(&ini, "Avisar ao fechar com várias abas", "", c.confirmar_fechar, |c, v| c.confirmar_fechar = v, || {});
     chave(&ini, "Mostrar o caminho completo", "Desde a raiz do disco, mesmo dentro da pasta pessoal.", c.caminho_completo, |c, v| c.caminho_completo = v, super::remontar);
     linha(&ini, "Ao soltar arquivos numa pasta", "Shift move, Ctrl copia e os dois juntos criam atalho.", &segmento(&[("Perguntar", Soltar::Perguntar), ("Decidir sozinho", Soltar::Automatico)], c.soltar, |v| mudar(|c| c.soltar = v)));
@@ -174,7 +174,9 @@ pub fn abrir(pai: &gtk::Window, pagina: &str) {
     linha(&ap, "Fundo", if super::desfoque::disponivel() { "Só no Gurim Files. O vidro desfoca o que está atrás." } else { "Só no Gurim Files. Aqui não há desfoque: o vidro fica translúcido." },
         &segmento(&[("Sólido", Acabamento::Opaco), ("Translúcido", Acabamento::Translucido), ("Vidro da Ilha", Acabamento::Vidro)], c.acabamento, |v| { mudar(|c| c.acabamento = v); estilo::aplicar() }));
     linha(&ap, "Cor de destaque", "A do sistema vem do Plasma. Vale para todos os apps do Gurim.", &comum("destaque", [("Do Gurim", "gurim"), ("Do sistema", "sistema")]));
-    linha(&ap, "Barra de título", "Vale para todos os apps do Gurim. Muda ao reabrir.", &comum("decoracao", [("Barra do app", "gurim"), ("Do sistema (KWin)", "sistema")]));
+    if !aparencia::no_gurim() {
+        linha(&ap, "Barra de título", "Vale para todos os apps do Gurim. Muda ao reabrir.", &comum("decoracao", [("Barra do app", "gurim"), ("Do sistema (KWin)", "sistema")]));
+    }
     chave(&ap, "Painel de informações", "Também com F11.", c.painel, |c, v| c.painel = v, super::atualizar_todas);
 
     let mn = caixa(gtk::Orientation::Vertical, 0, "cartao");

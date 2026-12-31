@@ -1,3 +1,17 @@
+gurim-files (0.1.0~beta13) unstable; urgency=medium
+
+  * Abre em Meu Computador por padrão e respeita a escolha em novas janelas.
+  * Integra as barras de título e os controles ao tema dos aplicativos Gurim.
+
+ -- Gurim OS <contato@gurimos.cloud>  Wed, 30 Dec 2026 22:00:00 +0000
+
+gurim-files (0.1.0~beta12) unstable; urgency=medium
+
+  * Posiciona os menus de contexto acima ou abaixo do ponteiro,
+    respeitando a área disponível e a dock.
+
+ -- Gurim OS <contato@gurimos.cloud>  Wed, 30 Dec 2026 12:10:00 +0000
+
 gurim-files (0.1.0~beta11) unstable; urgency=medium
 
   * Ajusta os rótulos de modo na barra para preservar o acesso aos controles

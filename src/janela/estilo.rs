@@ -25,12 +25,31 @@ window.gf label.mono, window.gf .rot, popover.gf .rot { font-family: "JetBrains 
 window.gf .rot { padding: 12px 8px 5px 8px; }
 popover.gf .rot { padding: 5px 9px 4px 9px; color: var(--ac); }
 
-window.gf .barra { min-height: 52px; padding: 0 12px; }
+window.gf .barra { min-height: 48px; padding: 0 12px; }
+/* A janela pinta o fundo uma única vez, inclusive sob a barra de título. */
+window.gf > windowhandle.titlebar, window.gf > windowhandle.titlebar > box,
+window.gf > windowhandle.titlebar > box > box {
+    background: none; border: none; box-shadow: none;
+}
 window.gf button, popover.gf button { background: none; border: 1px solid transparent; box-shadow: none; text-shadow: none; border-radius: 4px; color: var(--sv); min-height: 0; min-width: 0; padding: 5px; -gtk-icon-shadow: none; }
 window.gf button:hover { background: var(--c2); color: var(--tx); }
 window.gf button:disabled { opacity: .35; }
 window.gf button:focus-visible, window.gf row:focus-visible, window.gf entry:focus-within { outline: 2px solid var(--ac); }
 window.gf button.jan { border-radius: 999px; border-color: var(--l1); min-width: 14px; min-height: 14px; padding: 4px; }
+window.gf button.jan.gurim-controle {
+    background-color: transparent; border: none; padding: 2px;
+    min-width: 20px; min-height: 20px; background-position: center;
+    background-repeat: no-repeat; background-size: 16px 16px;
+}
+window.gf button.jan.gurim-controle image { opacity: 0; }
+window.gf button.jan.gurim-controle.window-close { background-image: url("file:///usr/share/gurim/gtk/botoes/close.svg"); }
+window.gf button.jan.gurim-controle.window-close:hover { background-image: url("file:///usr/share/gurim/gtk/botoes/close-hover.svg"); }
+window.gf button.jan.gurim-controle.window-minimize { background-image: url("file:///usr/share/gurim/gtk/botoes/minimize.svg"); }
+window.gf button.jan.gurim-controle.window-minimize:hover { background-image: url("file:///usr/share/gurim/gtk/botoes/minimize-hover.svg"); }
+window.gf button.jan.gurim-controle.window-maximize { background-image: url("file:///usr/share/gurim/gtk/botoes/maximize.svg"); }
+window.gf button.jan.gurim-controle.window-maximize:hover { background-image: url("file:///usr/share/gurim/gtk/botoes/maximize-hover.svg"); }
+window.gf.maximized button.jan.gurim-controle.window-maximize:hover { background-image: url("file:///usr/share/gurim/gtk/botoes/restore-hover.svg"); }
+window.gf button.jan.gurim-controle:backdrop:not(:hover) { background-image: url("file:///usr/share/gurim/gtk/botoes/inativo.svg"); }
 window.gf button.bt { font-family: "JetBrains Mono", monospace; font-size: 11.5px; font-weight: 600; letter-spacing: .05em; border-color: var(--l2); color: var(--tx); min-height: 22px; padding: 5px 14px; }
 window.gf button.bt.pri { background: var(--ac); color: var(--sa); border-color: var(--ac); }
 window.gf button.bt.pri:hover { background: color-mix(in srgb, var(--ac) 88%, white); color: var(--sa); }
@@ -132,9 +151,9 @@ window.gf scale slider { background: var(--ac); min-width: 12px; min-height: 12p
 window.gf .cartao { background: var(--c1); border: 1px solid var(--l1); border-radius: 4px; padding: 13px 14px; }
 window.gf .cartao.destaque { border-color: var(--al); border-top: 2px solid var(--ac); }
 window.gf .cartao.perigo { border-color: var(--er); }
-window.gf.dlg, window.gf.dlg.vidro { background: var(--dl); }
-window.gf .titulo { min-height: 44px; padding: 0 12px 0 18px; border-bottom: 1px solid var(--l1); }
-window.gf .titulo label { font-size: 14.5px; font-weight: 700; }
+window.gf.dlg:not(.vidro):not(.transl) { background: var(--dl); }
+window.gf .titulo { min-height: 48px; padding: 0 12px; }
+window.gf .titulo label { font-size: 13.5px; font-weight: 600; }
 window.gf .corpo { padding: 18px; }
 window.gf checkbutton check, window.gf checkbutton radio { background: var(--c1); border: 1px solid var(--l2); color: var(--sa); min-width: 16px; min-height: 16px; border-radius: 4px; box-shadow: none; }
 window.gf checkbutton check:checked, window.gf checkbutton radio:checked { background: var(--ac); border-color: var(--ac); color: var(--sa); }
@@ -260,7 +279,7 @@ pub fn vestir(w: &gtk::Window) {
         return;
     }
     let a = cfg(|c| c.acabamento);
-    let janela = !w.has_css_class("dlg");
+    let janela = !w.has_css_class("dlg") || super::aparencia::no_gurim();
     let vidro = janela && a == Acabamento::Vidro && super::desfoque::disponivel();
     // Sem desfoque no ambiente, o vidro vira translúcido, como nos outros apps.
     let transl = janela && !vidro && a != Acabamento::Opaco;
