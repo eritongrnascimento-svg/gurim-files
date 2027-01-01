@@ -290,7 +290,8 @@ impl Janela {
     pub fn nova(app: &gtk::Application, local: &gio::File) -> Rc<Self> {
         let (l, a) = cfg(|c| if escolher::ativo() { (c.esc_largura.clamp(760, 3000), c.esc_altura.clamp(480, 2000)) } else { (c.largura.clamp(760, 3000), c.altura.clamp(480, 2000)) });
         let win = gtk::ApplicationWindow::builder().application(app).title("Gurim Files").default_width(l).default_height(a).build();
-        if cfg(|c| c.maximizada) && !escolher::ativo() {
+        // O Gurim Desktop ignora quem pede para abrir maximizado, mas o GTK passa a achar que está: o botão só restauraria.
+        if cfg(|c| c.maximizada) && !escolher::ativo() && !aparencia::no_gurim() {
             win.maximize();
         }
         win.add_css_class("gf");
